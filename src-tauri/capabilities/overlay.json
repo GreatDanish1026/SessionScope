@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "overlay",
+  "description": "In-game overlay: events and its own window only",
+  "windows": [
+    "overlay"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}

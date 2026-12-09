@@ -2,7 +2,22 @@
 
 Automatic game performance tracking for Windows. SessionScope runs in the tray, notices when a game starts, logs the whole session (frame times, CPU, GPU, temperatures, memory) and shows summaries and trends per game.
 
-Status: **Stage 6** — installed-game discovery (Steam, Epic, GOG, EA app, Ubisoft Connect, Xbox app, user library folders), automatic session start/end, and frame capture with PresentMon (live FPS, per-second samples, 1% / 0.1% lows, stutters) and hardware telemetry (GPU via NVML, CPU per core, RAM, the game's own CPU and memory). Runs in the tray, can start with Windows, single instance. Has its own in-game performance overlay (no RTSS or other software needed), a cover-art game library and a page per game with totals, FPS trends and best / weakest sessions. See [docs/ANALYSIS.md](docs/ANALYSIS.md) for the design and the stage plan.
+![Home](docs/screenshots/home.png)
+
+**Version 1.0.0.** Free and open source (MIT). Windows 10 / 11, 64-bit.
+
+## Install
+
+Download `SessionScope_1.0.0_x64-setup.exe` from [Releases](https://github.com/GreatDanish1026/SessionScope/releases) and run it. It installs for your account only (no administrator prompt) and keeps itself up to date: new versions are offered in the sidebar and in Settings → About, and every update download is signature-checked before it installs. The installer itself is not code-signed yet, so Windows SmartScreen may ask you to confirm the first run (More info → Run anyway).
+
+On first start a short setup walks through:
+
+1. **Your games**: found automatically in Steam, Epic, GOG, EA app, Ubisoft Connect, Xbox app and your own library folders.
+2. **Frame capture**: PresentMon needs membership in the Windows *Performance Log Users* group. One Windows prompt adds you; after the next sign-in frames are recorded with no prompts or administrator rights.
+3. **CPU temperature (optional)**: see below.
+4. **In-game overlay** and **Start with Windows**.
+
+Uninstall from Windows Settings → Apps. The uninstaller asks whether to delete your sessions too (kept by default) and removes the CPU-temperature helper if it was set up.
 
 ## How detection works
 
@@ -25,40 +40,54 @@ Status: **Stage 6** — installed-game discovery (Steam, Epic, GOG, EA app, Ubis
 
 ## Games and stats
 
-![Games](docs/stage6-games.png)
+![Games](docs/screenshots/games.png)
 
 - Games shows every installed or played game as a cover grid (or a list), sortable by recently played, most played or name, with the average FPS on each cover and a "Playing" badge for the running game.
 - Each game has a page: play time, sessions, average FPS and 1% low (weighted by session length), stutters per hour, an FPS-by-session trend, best and weakest session (sessions of a minute or more), play time per day for the last 30 days, and every session with its lows, stutters, GPU load, temperature and present mode.
 - Cover art comes from Steam's own local cache first (no download). For the rest, SessionScope asks Steam's public store once per game: by app id for Steam games, by name for games from other stores (only an exact title or an edition of it is accepted). Images are kept in the data folder. Settings → Library turns downloads off.
 
-![Game page](docs/stage6-game.png)
+![Game page](docs/screenshots/game.png)
 
 ## Session analysis
 
-![Session](docs/stage7-session.png)
+![Session](docs/screenshots/session.png)
 
 - Sessions lists every session, searchable by game or tag. Open one (also from Home or a game page) for its full analysis.
 - A verdict says what held the frame rate back, second by second: the GPU, the CPU, a frame cap / V-Sync, or a mix.
-- One timeline: FPS, frame time with every stutter marked, GPU and CPU load, GPU temperature and memory. Hover any chart and all of them show the same second; drag to zoom, double-click to reset.
+- One timeline: FPS, frame time with every stutter marked, GPU and CPU load, GPU and CPU temperature and memory. Hover any chart and all of them show the same second; drag to zoom, double-click to reset.
 - The frame-time distribution and the worst stutters with their time in the session.
 - Compare with another session of the same game, and add notes and tags (e.g. "DLSS Quality", "new driver").
+- Loading screens and menus are detected and left out of the lows, stutters and average.
+- Export one session or all of them as CSV (per second) or JSON (per second plus the frame-time histogram).
+- A Windows notification after each session of a minute or more sums it up (average, 1% low, stutters); click it to open the session.
 
-![Timeline](docs/stage7-timeline.png)
+![Timeline](docs/screenshots/timeline.png)
+
+![Frame-time distribution and worst stutters](docs/screenshots/distribution.png)
+
+## CPU temperature
+
+Windows gives normal programs no CPU temperature, so SessionScope reads it through the free [PawnIO](https://pawnio.eu) driver (also used by FanControl and LibreHardwareMonitor) with its signed AMD (Zen) and Intel modules.
+
+- PawnIO only answers administrators. **Set up** in Settings asks Windows once, then copies a small helper into `C:\Program Files\SessionScope\Sensors` (where only administrators can change it) and registers a hidden scheduled task for it.
+- SessionScope starts the helper through that task with no prompt; the helper reads the sensor once a second, shares only the numbers (read-only to your account) and exits a few seconds after SessionScope closes. It takes no input from the app.
+- The temperature is stored with each second of a session (average and maximum per session), drawn beside the GPU temperature, exported and shown on the overlay.
+- **Remove** in Settings (or uninstalling) deletes the task and the helper. Without PawnIO or the setup, everything else works as before.
 
 ## In-game overlay
 
-![Centered overlay](docs/stage5-overlay-center.png)
+![Centered overlay](docs/screenshots/overlay-center.png)
 
 - SessionScope draws the overlay in its own see-through window: nothing is injected into the game and no other software is needed. It stays on top, ignores the mouse, never takes focus and is left out of Alt+Tab.
 - It appears while a logged game is the foreground window and hides when you switch away. Ctrl+Shift+F10 (changeable) turns it on and off.
-- Shows live FPS and frame time, the 1% low, a frame-time graph with spikes marked, GPU load / temperature / power, CPU load and busiest core, VRAM and RAM. The background is fully transparent by default; text has a crisp dark outline so it reads on bright and dark scenes. An optional backdrop can be raised in Settings.
+- Shows live FPS and frame time, the 1% low, a frame-time graph with spikes marked, GPU load / temperature / power, CPU load, temperature and busiest core, VRAM and RAM. The background is fully transparent by default; text has a crisp dark outline so it reads on bright and dark scenes. An optional backdrop can be raised in Settings.
 - Positions: the four corners (full card or compact line) or centered along the top or bottom edge (one line). Size, metrics and backdrop are set in Settings, with a live preview.
 - Works in borderless and windowed games, the usual mode for DX12. Exclusive fullscreen cannot show another window on top; Home says so for such a game. Tested with Resonance (DX12 borderless): present mode stays Hardware: Independent Flip with the overlay on.
 - Optional: when RTSS is running, Settings offers "Also show in RTSS", which adds SessionScope's numbers to RTSS's on-screen display (that also reaches exclusive-fullscreen games). Off by default; nothing depends on it.
 
 ## Build
 
-Requirements: Rust (stable), Node.js 20+, WebView2 (part of Windows 11).
+Requirements: Rust (stable), Node.js 20+, WebView2 (part of Windows 11). `-Release` signs the installer for the updater with a key in `%USERPROFILE%\.tauri\sessionscope.key` and writes the installer, its signature and `latest.json` to `release\v<version>`.
 
 ```powershell
 .\build.ps1            # debug build -> src-tauri\target\debug\sessionscope.exe
@@ -71,10 +100,16 @@ Requirements: Rust (stable), Node.js 20+, WebView2 (part of Windows 11).
 
 Sessions are stored in `%LOCALAPPDATA%\com.greatdanish.sessionscope\sessionscope.db` (SQLite). Schema changes are applied automatically on start; a database from a newer version is refused rather than modified.
 
+Settings → Data shows the database size and can keep sessions for a set time, or keep only the summaries of older sessions (the per-second timelines take most of the space). Sessions and a game's whole history can be deleted from their pages.
+
+Everything stays on this PC. The only network requests are the update check (GitHub releases) and cover art from Steam's store (game names only, and only while that setting is on).
+
+![Settings](docs/screenshots/settings.png)
+
 ## Design
 
 Dark surfaces with a validated, colour-blind-safe series palette; each metric keeps one colour everywhere (FPS blue, frame time orange, GPU aqua, CPU magenta, temperature red, VRAM violet, power amber, RAM green). Tokens live in `src/styles.css`.
 
 ## Credits
 
-Frame capture uses [PresentMon](https://github.com/GameTechDev/PresentMon) 2.5.1 by Intel (MIT).
+Frame capture uses [PresentMon](https://github.com/GameTechDev/PresentMon) 2.5.1 by Intel (MIT). CPU temperature uses the [PawnIO](https://github.com/namazso/PawnIO.Modules) modules by namazso (LGPL-2.1, unmodified). Built with Tauri, React, uPlot, SQLite and Lucide icons.

@@ -513,7 +513,7 @@ fn open_target(state: tauri::State<'_, AppState>, target: String) -> CmdResult<(
         "license" => format!("{REPO_URL}/blob/main/LICENSE"),
         other => return Err(format!("Unknown place: {other}")),
     };
-    std::process::Command::new("explorer.exe")
+    std::process::Command::new(sensors::windows_dir().join("explorer.exe"))
         .arg(arg)
         .spawn()
         .map(|_| ())

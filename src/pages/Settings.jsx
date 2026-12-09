@@ -304,7 +304,7 @@ const CREDITS = [
 ];
 
 function Updates({ updates, liveCount }) {
-  const { update, checking, lastError, checkedAt, checkNow } = updates;
+  const { update, checking, lastError, checkedAt, failed, checkNow } = updates;
   const [progress, setProgress] = useState(null);
   const [error, setError] = useState(null);
   const installing = progress != null;
@@ -327,7 +327,8 @@ function Updates({ updates, liveCount }) {
       ? `Version ${update.version} is ready. Finish your game first: updating closes SessionScope and ends the session.`
       : `Version ${update.version} is ready. SessionScope closes, updates and starts again; your data stays.`;
   else if (lastError) detail = `Could not check: ${lastError}`;
-  else if (checkedAt) detail = `Up to date · checked ${formatWhen(checkedAt)}`;
+  else if (checkedAt && !failed) detail = `Up to date · checked ${formatWhen(checkedAt)}`;
+  else if (failed) detail = "The last automatic check could not reach GitHub.";
   else detail = "Checked automatically while SessionScope runs.";
 
   return (

@@ -548,7 +548,7 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
             color="var(--color-series-8)"
             label="Stutters"
             value={num(s.stutterCount)}
-            detail={playHours > 0.02 ? `${num((s.stutterCount ?? 0) / playHours)} per hour` : undefined}
+            detail={playHours >= 1 / 6 ? `${num((s.stutterCount ?? 0) / playHours)} per hour` : undefined}
           />
           {fg ? (
             <StatTile
@@ -587,7 +587,7 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
         </>
       )}
 
-      <div className="grid items-start gap-6 xl:grid-cols-2">
+      <div className="grid gap-6 xl:grid-cols-2">
         {detail.histogram && (
           <section className="card px-6 py-5">
             <h2 className="mb-1 text-sm font-semibold">Frame-time distribution</h2>

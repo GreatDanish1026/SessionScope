@@ -125,11 +125,11 @@ pub fn join_perf_log_users() -> Result<(), String> {
          catch {{ if ($_.FullyQualifiedErrorId -like 'MemberExists*') {{ exit 0 }}; exit 2 }}"
     );
     let outer = format!(
-        "try {{ $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden \
+        "try {{ $p = Start-Process (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -Wait -PassThru -WindowStyle Hidden \
          -ArgumentList '-NoProfile','-NonInteractive','-Command','{}'; exit $p.ExitCode }} catch {{ exit 1223 }}",
         inner.replace('\'', "''")
     );
-    let status = std::process::Command::new("powershell.exe")
+    let status = std::process::Command::new(crate::sensors::system_tool(r"WindowsPowerShell\v1.0\powershell.exe"))
         .args(["-NoProfile", "-NonInteractive", "-Command", &outer])
         .creation_flags(0x0800_0000)
         .status()

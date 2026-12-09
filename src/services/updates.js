@@ -12,18 +12,18 @@ const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
  * `update` is the plugin's Update object when a newer version exists.
  */
 export function useUpdates() {
-  const [state, setState] = useState({ update: null, checking: false, lastError: null, checkedAt: null });
+  const [state, setState] = useState({ update: null, checking: false, lastError: null, checkedAt: null, failed: false });
 
   const checkNow = useCallback(async (quiet = false) => {
     setState((s) => ({ ...s, checking: true, lastError: null }));
     try {
       const update = await check();
-      setState({ update: update ?? null, checking: false, lastError: null, checkedAt: Date.now() });
+      setState({ update: update ?? null, checking: false, lastError: null, checkedAt: Date.now(), failed: false });
       return update ?? null;
     } catch (e) {
       // A quiet background check stays quiet (offline, no release yet).
       const text = /release JSON/i.test(String(e)) ? "GitHub has no release information right now, or this PC is offline." : String(e);
-      setState((s) => ({ ...s, checking: false, lastError: quiet ? null : text, checkedAt: Date.now() }));
+      setState((s) => ({ ...s, checking: false, lastError: quiet ? null : text, failed: true }));
       return null;
     }
   }, []);

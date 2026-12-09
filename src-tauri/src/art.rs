@@ -227,6 +227,13 @@ fn copy_from_cache(cache: &Path, appid: i64, kind: Kind, dest_dir: &Path) -> Opt
 }
 
 /// Compares names ignoring case, symbols (™ ® ©, punctuation) and spacing.
+/// JPEG, PNG or WebP by their first bytes (the only formats Steam serves).
+fn is_image(b: &[u8]) -> bool {
+    b.starts_with(&[0xFF, 0xD8, 0xFF])
+        || b.starts_with(b"\x89PNG\r\n\x1a\n")
+        || (b.len() > 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP")
+}
+
 pub fn name_key(name: &str) -> String {
     name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
@@ -318,7 +325,7 @@ impl Client {
         for url in urls {
             let Ok(response) = self.agent.get(&url).call() else { continue };
             let Ok(bytes) = response.into_body().with_config().limit(8 << 20).read_to_vec() else { continue };
-            if bytes.len() < 1024 {
+            if bytes.len() < 1024 || !is_image(&bytes) {
                 continue;
             }
             std::fs::create_dir_all(dest_dir).ok()?;

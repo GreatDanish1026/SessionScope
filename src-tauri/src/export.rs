@@ -49,7 +49,7 @@ const SESSION_COLUMNS: &str = "
 /// Rows of a query as column names + JSON values.
 fn rows(conn: &Connection, sql: &str, param: Option<i64>) -> Result<(Vec<String>, Vec<Vec<Value>>), String> {
     let mut stmt = conn.prepare(sql).map_err(|e| format!("Could not read the data: {e}"))?;
-    let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let names: Vec<String> = stmt.column_names().map(|s| s.to_string()).collect();
     let n = names.len();
     let map = |r: &rusqlite::Row| {
         (0..n)

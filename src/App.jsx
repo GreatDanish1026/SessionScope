@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useRef, useCallback, useEffect, useState } from "react";
 
 import Sidebar from "./components/Sidebar";
 import GamePage from "./pages/GamePage";
@@ -28,6 +28,10 @@ export default function App() {
   const [sessionId, setSessionId] = useState(null);
   const [sessionBack, setSessionBack] = useState("sessions");
   const updates = useUpdates();
+  const mainRef = useRef(null);
+  useEffect(() => {
+    mainRef.current?.scrollTo(0, 0);
+  }, [page, gameId, sessionId]);
   const openGame = (id) => {
     setGameId(id);
     setPage("game");
@@ -113,7 +117,7 @@ export default function App() {
         paused={settings?.paused}
         update={updates.update}
       />
-      <main className="flex-1 overflow-y-auto px-10 py-8">
+      <main ref={mainRef} className="flex-1 overflow-y-auto px-10 py-8">
         {page === "home" && <Home live={live} games={games} sessions={sessions} status={status} settings={settings} overlay={overlay} onOpenSession={openSession} onOpenSettings={() => setPage("settings")} />}
         {page === "games" && (
           <Games games={games} folders={folders} scanInfo={scanInfo} onChanged={refreshLibrary} onOpen={openGame} live={live} />

@@ -11,8 +11,10 @@ import {
   Radar,
   ShieldAlert,
   ShieldCheck,
+  Thermometer,
   XCircle,
 } from "lucide-react";
+import { getCpuTempStatus } from "../services/app";
 
 import EmptyState from "../components/EmptyState";
 import Sparkline from "../components/Sparkline";
@@ -171,7 +173,10 @@ function HardwareRow({ session }) {
           value={fmt(sys.cpuPct)}
           unit="%"
           meter={sys.cpuPct}
-          detail={[`busiest core ${fmt(sys.cpuMaxCorePct)}%`, `game ${fmt(proc.cpuPct)}%`]}
+          detail={[
+            sys.cpuTempC != null ? `${fmt(sys.cpuTempC)} °C · core ${fmt(sys.cpuMaxCorePct)}%` : `busiest core ${fmt(sys.cpuMaxCorePct)}%`,
+            `game ${fmt(proc.cpuPct)}%`,
+          ]}
         />
         <HwTile
           label="RAM"
@@ -342,6 +347,38 @@ function CaptureRow({ settings, onOpenSettings }) {
   );
 }
 
+/** CPU temperature is optional: "Off" is not a problem. */
+function CpuTempRow({ onOpenSettings }) {
+  const [status, setStatus] = useState(null);
+  useEffect(() => {
+    getCpuTempStatus().then(setStatus, console.error);
+  }, []);
+  if (!status || status.cpu === "other") return null;
+  const ok = status.setUp && status.helper === "ok";
+  if (ok) {
+    return (
+      <StatusRow ok icon={Thermometer} title="CPU temperature" detail={status.tempC != null ? `${Math.round(status.tempC)} °C now` : "recording"} />
+    );
+  }
+  const problem = status.setUp && status.helper !== "waiting";
+  return (
+    <StatusRow
+      warn
+      icon={Thermometer}
+      title="CPU temperature"
+      warnLabel={problem ? "Check Settings" : "Optional"}
+      detail={problem ? "the helper reported a problem" : status.setUp ? "starting" : "off: needs a one-time setup with administrator rights"}
+      action={
+        !status.setUp || problem ? (
+          <button onClick={onOpenSettings} className="shrink-0 rounded-lg bg-[var(--color-raised)] px-2.5 py-1 text-xs hover:text-[var(--color-ink)]">
+            Set up
+          </button>
+        ) : null
+      }
+    />
+  );
+}
+
 function StatusRow({ ok, warn, icon: Icon, title, detail, warnLabel = "Action needed", action }) {
   const state = ok ? "good" : warn ? "warning" : "critical";
   const StateIcon = ok ? CheckCircle2 : warn ? ShieldAlert : XCircle;
@@ -405,7 +442,10 @@ export default function Home({ live, games, sessions, status, settings, overlay,
             detail={status.presentMon.verified ? "verified" : status.presentMon.error}
           />
           {settings && (
-            <CaptureRow settings={settings} onOpenSettings={onOpenSettings} />
+            <>
+              <CaptureRow settings={settings} onOpenSettings={onOpenSettings} />
+              <CpuTempRow onOpenSettings={onOpenSettings} />
+            </>
           )}
         </section>
       )}

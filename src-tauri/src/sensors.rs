@@ -78,13 +78,58 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// 64-bit Program Files, from HKLM (admin-only). Never from environment
+/// variables: user variables can be set by any program the user runs, and the
+/// elevated helper must not load or run files from a folder they choose.
+fn program_files() -> PathBuf {
+    #[cfg(windows)]
+    {
+        use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+        if let Ok(dir) = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion")
+            .and_then(|k| k.get_value::<String, _>("ProgramFilesDir"))
+        {
+            let dir = PathBuf::from(dir);
+            if dir.is_absolute() {
+                return dir;
+            }
+        }
+    }
+    PathBuf::from(r"C:\Program Files")
+}
+
+/// The Windows folder by API (C:\\Windows), for tools started by full path.
+pub fn windows_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+        let mut buf = [0u16; 260];
+        let n = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if n > 0 && n < buf.len() {
+            return PathBuf::from(String::from_utf16_lossy(&buf[..n]));
+        }
+    }
+    PathBuf::from(r"C:\Windows")
+}
+
+/// A Windows tool by full path (System32), never searched for: a bare name
+/// would be looked up in SessionScope's own (user-writable) folder first.
+pub fn system_tool(name: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+        let mut buf = [0u16; 260];
+        let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if n > 0 && n < buf.len() {
+            return PathBuf::from(String::from_utf16_lossy(&buf[..n])).join(name);
+        }
+    }
+    PathBuf::from(r"C:\Windows\System32").join(name)
+}
+
 /// Where setup puts the helper (admin-only folder).
 pub fn installed_dir() -> PathBuf {
-    let base = std::env::var_os("ProgramW6432")
-        .or_else(|| std::env::var_os("ProgramFiles"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
-    base.join("SessionScope").join("Sensors")
+    program_files().join("SessionScope").join("Sensors")
 }
 
 pub fn pawnio_installed() -> bool {
@@ -92,11 +137,7 @@ pub fn pawnio_installed() -> bool {
 }
 
 fn pawnio_lib_path() -> PathBuf {
-    let base = std::env::var_os("ProgramW6432")
-        .or_else(|| std::env::var_os("ProgramFiles"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
-    base.join("PawnIO").join("PawnIOLib.dll")
+    program_files().join("PawnIO").join("PawnIOLib.dll")
 }
 
 // ------------------------------------------------------------------ CPU id
@@ -409,8 +450,15 @@ mod win {
                     std::mem::size_of::<Shared>() as u32,
                     name.as_ptr(),
                 );
+                let existed = GetLastError() == ERROR_ALREADY_EXISTS;
                 LocalFree(sd as _);
                 if h.is_null() {
+                    return None;
+                }
+                if existed {
+                    // Another helper, or a program squatting the name: never
+                    // write into a block someone else created.
+                    CloseHandle(h);
                     return None;
                 }
                 let v = MapViewOfFile(h, FILE_MAP_WRITE, 0, 0, std::mem::size_of::<Shared>());
@@ -557,13 +605,18 @@ pub fn cli(args: &[String]) -> i32 {
     };
     let code = if outcome.is_ok() { 0 } else { 1 };
     if let Some(file) = result_file {
-        let _ = std::fs::write(file, outcome.err().unwrap_or_else(|| "ok".into()));
+        // Runs elevated and the path is in the user's temp folder: only ever
+        // create a new file, never follow a link planted there.
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).open(file) {
+            let _ = f.write_all(outcome.err().unwrap_or_else(|| "ok".into()).as_bytes());
+        }
     }
     code
 }
 
 fn run_quiet(program: &str, args: &[&str]) -> Result<std::process::Output, String> {
-    let mut cmd = std::process::Command::new(program);
+    let mut cmd = std::process::Command::new(system_tool(program));
     cmd.args(args);
     #[cfg(windows)]
     {

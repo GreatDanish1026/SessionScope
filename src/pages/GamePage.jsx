@@ -96,6 +96,7 @@ function RankedSession({ kind, session, onOpen }) {
 }
 
 function SessionTable({ detail, onOpen }) {
+  const hasCpuTemp = detail.sessions.some((s) => s.maxCpuTempC != null);
   const marks = { [detail.bestSession]: "best", [detail.worstSession]: "weakest" };
   return (
     <div className="overflow-x-auto">
@@ -109,7 +110,8 @@ function SessionTable({ detail, onOpen }) {
             <th className="py-2 pr-3 text-right font-normal">0.1% low</th>
             <th className="py-2 pr-3 text-right font-normal">Stutters</th>
             <th className="py-2 pr-3 text-right font-normal">GPU</th>
-            <th className="py-2 pr-3 text-right font-normal">Max temp</th>
+            <th className="py-2 pr-3 text-right font-normal">GPU temp</th>
+            {hasCpuTemp && <th className="py-2 pr-3 text-right font-normal">CPU temp</th>}
             <th className="py-2 font-normal">Present mode</th>
           </tr>
         </thead>
@@ -140,6 +142,9 @@ function SessionTable({ detail, onOpen }) {
               <td className="tabular py-2.5 pr-3 text-right">{s.stutterCount ?? "—"}</td>
               <td className="tabular py-2.5 pr-3 text-right">{s.avgGpuPct == null ? "—" : `${num(s.avgGpuPct)}%`}</td>
               <td className="tabular py-2.5 pr-3 text-right">{s.maxGpuTempC == null ? "—" : `${num(s.maxGpuTempC)} °C`}</td>
+              {hasCpuTemp && (
+                <td className="tabular py-2.5 pr-3 text-right">{s.maxCpuTempC == null ? "—" : `${num(s.maxCpuTempC)} °C`}</td>
+              )}
               <td className="py-2.5 text-xs text-[var(--color-ink-2)]">
                 {s.presentMode ?? (s.avgFps == null ? "no frame data" : "—")}
                 {s.framesGenerated > 0 && <span className="ml-1.5 text-[var(--color-ink-3)]">· frame gen</span>}
@@ -201,8 +206,10 @@ export default function GamePage({ gameId, live, onBack, onOpenSession }) {
                 <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--color-good)]" /> Playing now
               </span>
             )}
-            <span>Last played {formatWhen(game.lastPlayed)}</span>
-            {detail.firstPlayed && <span>· first logged {shortDate(detail.firstPlayed)}</span>}
+            <span>
+              Last played {formatWhen(game.lastPlayed)}
+              {detail.firstPlayed && ` · first logged ${shortDate(detail.firstPlayed)}`}
+            </span>
           </div>
         </div>
         {sessions.length > 0 && (
@@ -242,8 +249,12 @@ export default function GamePage({ gameId, live, onBack, onOpenSession }) {
               icon={Zap}
               color="var(--color-series-8)"
               label="Stutters"
-              value={num(detail.stuttersPerHour)}
-              unit="/ h"
+              {...(detail.capturedMs >= 10 * 60_000
+                ? { value: num(detail.stuttersPerHour), unit: "/ h" }
+                : {
+                    value: num(((detail.stuttersPerHour ?? 0) * (detail.capturedMs ?? 0)) / 3_600_000),
+                    detail: `in ${formatDuration(detail.capturedMs)} of play`,
+                  })}
             />
             <StatTile
               icon={Award}

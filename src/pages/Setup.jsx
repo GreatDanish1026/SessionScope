@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { Activity, ArrowRight, Gamepad2, Layers, Power, ShieldCheck } from "lucide-react";
+import { Activity, ArrowRight, Gamepad2, Layers, Power, ShieldCheck, Thermometer } from "lucide-react";
 
 import { storeInfo } from "../components/StoreBadge";
 import { finishSetup, setAutostart, setOverlaySettings } from "../services/app";
 import { HotkeyField } from "./OverlaySettings";
-import { CaptureRights, Row, Toggle } from "./Settings";
+import { CaptureRights, CpuTemperature, Row, Toggle } from "./Settings";
 
 /*
  * First-run setup: one page, four short steps, every one optional. Shown
@@ -111,6 +111,15 @@ export default function Setup({ settings, games, overlay, onSettings, onOverlay,
 
         <Step
           n={3}
+          icon={Thermometer}
+          title="CPU temperature (optional)"
+          text="Reading the CPU sensor needs administrator rights and the free PawnIO driver. Setting up asks Windows once; you can also do it later in Settings."
+        >
+          <CpuTemperature />
+        </Step>
+
+        <Step
+          n={4}
           icon={Layers}
           title="In-game overlay"
           text="Live FPS, frame times and GPU / CPU load on top of the game, in its own see-through window. Position, size and what it shows are in Settings."
@@ -128,7 +137,7 @@ export default function Setup({ settings, games, overlay, onSettings, onOverlay,
         </Step>
 
         <Step
-          n={4}
+          n={5}
           icon={Power}
           title="Start with Windows"
           text="SessionScope can only log games while it runs. Starting with Windows in the tray uses almost nothing until a game starts."

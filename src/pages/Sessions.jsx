@@ -130,7 +130,7 @@ export default function Sessions({ games, onOpen }) {
                   )}
                 </div>
                 <div className="tabular w-16 text-right text-xs text-[var(--color-ink-2)]">
-                  {s.stutterCount != null ? `${num(s.stutterCount)} st.` : ""}
+                  {s.stutterCount != null ? `${num(s.stutterCount)} stutter${s.stutterCount === 1 ? "" : "s"}` : ""}
                 </div>
                 <div className="tabular w-16 text-right text-sm">{s.endedAt ? formatDuration(s.endedAt - s.startedAt) : "running"}</div>
               </button>
