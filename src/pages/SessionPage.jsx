@@ -140,7 +140,7 @@ function Timeline({ detail, compare }) {
     const fpsSeries = [{ label: compare ? "This session" : "Presented FPS", color: "var(--metric-fps)", values: a(s.fps), unit: "fps" }];
     if (compare) {
       fpsSeries.push({
-        label: `Compared (${new Date(compare.session.startedAt).toLocaleDateString(undefined, { day: "numeric", month: "short" })})`,
+        label: `Compared (${new Date(compare.session.startedAt).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })})`,
         color: "var(--color-series-4)",
         values: align(compare.samples.t, compare.samples.fps, xs),
         unit: "fps",
@@ -260,7 +260,7 @@ function Delta({ a, b, higherBetter, unit = "", digits = 0 }) {
     <span style={{ color: better ? "var(--color-good)" : "var(--color-serious)" }}>
       {diff > 0 ? "▲" : "▼"} {Math.abs(diff).toFixed(0)}%{" "}
       <span className="text-[var(--color-ink-3)]">
-        ({better ? "better" : "worse"}, {num(a - b, digits)}
+        ({better ? "better" : "worse"}, {a - b > 0 ? "+" : ""}{num(a - b, digits)}
         {unit})
       </span>
     </span>
@@ -327,7 +327,7 @@ function Compare({ detail, compare, onPick }) {
               </span>
               <span className="tabular border-t border-[var(--color-hairline)] py-2 text-xs">
                 {higher == null ? (
-                  <span className="text-[var(--color-ink-3)]">{x != null && y != null ? `${num(x - y, digits)}${unit}` : "—"}</span>
+                  <span className="text-[var(--color-ink-3)]">{x != null && y != null ? `${x - y > 0 ? "+" : ""}${num(x - y, digits)}${unit === "%" ? " points" : unit}` : "—"}</span>
                 ) : (
                   <Delta a={x} b={y} higherBetter={higher} unit={unit} digits={digits} />
                 )}

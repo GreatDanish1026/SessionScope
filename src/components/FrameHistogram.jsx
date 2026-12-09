@@ -72,7 +72,7 @@ export default function FrameHistogram({ histogram, compare, color = "var(--metr
   const mag = 10 ** Math.floor(Math.log10(raw));
   const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw);
   const top = Math.ceil(peak / step) * step;
-  const y = (v) => HEIGHT - (v / top) * (HEIGHT - 22);
+  const y = (v) => HEIGHT - (v / top) * (HEIGHT - 36);
   const xOf = (ms) => left + (ms / model.binMs) * (barW + gap);
   const ticks = Array.from({ length: Math.round(top / step) }, (_, i) => (i + 1) * step);
 
@@ -122,13 +122,14 @@ export default function FrameHistogram({ histogram, compare, color = "var(--metr
         )}
         <line x1={left} x2={width} y1={HEIGHT + 0.5} y2={HEIGHT + 0.5} stroke="var(--color-axis)" />
         {[
-          ["median", model.median],
-          ["99th", model.p99],
-        ].map(([label, ms]) =>
+          ["median", model.median, 12],
+          // Second row when the two guides are too close for both labels on one line.
+          ["99th", model.p99, model.median != null && model.p99 != null && xOf(model.p99) - xOf(model.median) < 120 ? 27 : 12],
+        ].map(([label, ms, ty]) =>
           ms == null ? null : (
             <g key={label}>
-              <line x1={xOf(ms)} x2={xOf(ms)} y1={10} y2={HEIGHT} stroke="var(--color-ink-2)" strokeDasharray="3 3" />
-              <text x={xOf(ms) + 4} y={12} fontSize="11" fill="var(--color-ink-2)">
+              <line x1={xOf(ms)} x2={xOf(ms)} y1={ty - 2} y2={HEIGHT} stroke="var(--color-ink-2)" strokeDasharray="3 3" />
+              <text x={xOf(ms) + 4} y={ty} fontSize="11" fill="var(--color-ink-2)">
                 {label} {ms.toFixed(1)} ms
               </text>
             </g>
