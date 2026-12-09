@@ -129,6 +129,13 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE sessions ADD COLUMN max_ram_mb REAL;
     ALTER TABLE sessions ADD COLUMN max_process_ram_mb REAL;
     "#,
+    // 5: artwork (cover_path exists since 1)
+    r#"
+    ALTER TABLE games ADD COLUMN steam_appid INTEGER;
+    ALTER TABLE games ADD COLUMN hero_path TEXT;
+    ALTER TABLE games ADD COLUMN logo_path TEXT;
+    ALTER TABLE games ADD COLUMN art_checked_at INTEGER;
+    "#,
 ];
 
 /// Number of migrations this build knows about.

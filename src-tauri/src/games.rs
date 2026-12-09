@@ -409,36 +409,162 @@ pub struct GameRow {
     pub session_count: i64,
     pub total_ms: i64,
     pub last_played: Option<i64>,
+    pub cover_path: Option<String>,
+    pub hero_path: Option<String>,
+    pub logo_path: Option<String>,
+    /// Changes when art is (re)written; lets the UI bust its image cache.
+    pub art_version: Option<i64>,
+    /// Average FPS over all captured play time (sessions weighted by length).
+    pub avg_fps: Option<f64>,
+    /// 1% low, weighted the same way.
+    pub low_1pct_fps: Option<f64>,
+}
+
+const GAME_SELECT: &str = "
+    SELECT g.id, g.name, g.store, g.install_dir, g.installed, g.ignored,
+           COUNT(s.id), COALESCE(SUM(s.ended_at - s.started_at), 0), MAX(s.started_at),
+           g.cover_path, g.hero_path, g.logo_path, g.art_checked_at,
+           SUM(s.avg_fps * (s.ended_at - s.started_at)) / SUM(CASE WHEN s.avg_fps IS NOT NULL THEN s.ended_at - s.started_at END),
+           SUM(s.low_1pct_fps * (s.ended_at - s.started_at)) / SUM(CASE WHEN s.low_1pct_fps IS NOT NULL THEN s.ended_at - s.started_at END)
+    FROM games g
+    LEFT JOIN sessions s ON s.game_id = g.id AND s.ended_at IS NOT NULL";
+
+fn game_row(r: &rusqlite::Row) -> rusqlite::Result<GameRow> {
+    Ok(GameRow {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        store: r.get(2)?,
+        install_dir: r.get(3)?,
+        installed: r.get::<_, i64>(4)? != 0,
+        ignored: r.get::<_, i64>(5)? != 0,
+        session_count: r.get(6)?,
+        total_ms: r.get(7)?,
+        last_played: r.get(8)?,
+        cover_path: r.get(9)?,
+        hero_path: r.get(10)?,
+        logo_path: r.get(11)?,
+        art_version: r.get(12)?,
+        avg_fps: r.get(13)?,
+        low_1pct_fps: r.get(14)?,
+    })
 }
 
 pub fn list_games(conn: &Connection) -> Result<Vec<GameRow>, String> {
     let mut stmt = conn
-        .prepare(
-            "SELECT g.id, g.name, g.store, g.install_dir, g.installed, g.ignored,
-                    COUNT(s.id), COALESCE(SUM(s.ended_at - s.started_at), 0), MAX(s.started_at)
-             FROM games g
-             LEFT JOIN sessions s ON s.game_id = g.id AND s.ended_at IS NOT NULL
+        .prepare(&format!(
+            "{GAME_SELECT}
              GROUP BY g.id
              HAVING g.installed = 1 OR COUNT(s.id) > 0
-             ORDER BY g.name COLLATE NOCASE",
-        )
+             ORDER BY g.name COLLATE NOCASE"
+        ))
         .map_err(sql_err("Could not list games"))?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(GameRow {
+    let rows = stmt.query_map([], game_row).map_err(sql_err("Could not list games"))?;
+    Ok(rows.flatten().collect())
+}
+
+/// One finished session of a game, for its page.
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GameSession {
+    pub id: i64,
+    pub started_at: i64,
+    pub ended_at: i64,
+    pub duration_ms: i64,
+    pub state: String,
+    pub avg_fps: Option<f64>,
+    pub low_1pct_fps: Option<f64>,
+    pub low_01pct_fps: Option<f64>,
+    pub p99_frame_ms: Option<f64>,
+    pub stutter_count: Option<i64>,
+    pub present_mode: Option<String>,
+    pub frames_generated: Option<i64>,
+    pub gpu_name: Option<String>,
+    pub capture_status: Option<String>,
+    pub avg_gpu_pct: Option<f64>,
+    pub max_gpu_temp_c: Option<f64>,
+    pub avg_gpu_power_w: Option<f64>,
+    pub avg_cpu_pct: Option<f64>,
+    pub max_vram_mb: Option<f64>,
+}
+
+/// Sessions shorter than this are left out of best / worst (menus, crashes).
+pub const MIN_RANKED_MS: i64 = 60_000;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameDetail {
+    pub game: GameRow,
+    /// Newest first.
+    pub sessions: Vec<GameSession>,
+    pub first_played: Option<i64>,
+    pub longest_ms: i64,
+    /// Play time with frame data (the weight behind the averages).
+    pub captured_ms: i64,
+    pub stutters_per_hour: Option<f64>,
+    pub best_session: Option<i64>,
+    pub worst_session: Option<i64>,
+}
+
+pub fn game_detail(conn: &Connection, game_id: i64) -> Result<GameDetail, String> {
+    let game = conn
+        .query_row(&format!("{GAME_SELECT} WHERE g.id = ?1 GROUP BY g.id"), [game_id], game_row)
+        .map_err(sql_err("Could not load the game"))?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, started_at, ended_at, state, avg_fps, low_1pct_fps, low_01pct_fps, p99_frame_ms,
+                    stutter_count, present_mode, frames_generated, gpu_name, capture_status,
+                    avg_gpu_pct, max_gpu_temp_c, avg_gpu_power_w, avg_cpu_pct, max_vram_mb
+             FROM sessions WHERE game_id = ?1 AND ended_at IS NOT NULL
+             ORDER BY started_at DESC",
+        )
+        .map_err(sql_err("Could not list sessions"))?;
+    let sessions: Vec<GameSession> = stmt
+        .query_map([game_id], |r| {
+            let started_at: i64 = r.get(1)?;
+            let ended_at: i64 = r.get(2)?;
+            Ok(GameSession {
                 id: r.get(0)?,
-                name: r.get(1)?,
-                store: r.get(2)?,
-                install_dir: r.get(3)?,
-                installed: r.get::<_, i64>(4)? != 0,
-                ignored: r.get::<_, i64>(5)? != 0,
-                session_count: r.get(6)?,
-                total_ms: r.get(7)?,
-                last_played: r.get(8)?,
+                started_at,
+                ended_at,
+                duration_ms: ended_at - started_at,
+                state: r.get(3)?,
+                avg_fps: r.get(4)?,
+                low_1pct_fps: r.get(5)?,
+                low_01pct_fps: r.get(6)?,
+                p99_frame_ms: r.get(7)?,
+                stutter_count: r.get(8)?,
+                present_mode: r.get(9)?,
+                frames_generated: r.get(10)?,
+                gpu_name: r.get(11)?,
+                capture_status: r.get(12)?,
+                avg_gpu_pct: r.get(13)?,
+                max_gpu_temp_c: r.get(14)?,
+                avg_gpu_power_w: r.get(15)?,
+                avg_cpu_pct: r.get(16)?,
+                max_vram_mb: r.get(17)?,
             })
         })
-        .map_err(sql_err("Could not list games"))?;
-    Ok(rows.flatten().collect())
+        .map_err(sql_err("Could not list sessions"))?
+        .flatten()
+        .collect();
+
+    let captured: Vec<&GameSession> = sessions.iter().filter(|s| s.avg_fps.is_some()).collect();
+    let captured_ms: i64 = captured.iter().map(|s| s.duration_ms).sum();
+    let stutters: i64 = captured.iter().filter_map(|s| s.stutter_count).sum();
+    let ranked = captured.iter().filter(|s| s.duration_ms >= MIN_RANKED_MS);
+    let by_fps = |a: &&&GameSession, b: &&&GameSession| a.avg_fps.unwrap_or(0.0).total_cmp(&b.avg_fps.unwrap_or(0.0));
+    let best_session = ranked.clone().max_by(by_fps).map(|s| s.id);
+    let worst_session = ranked.clone().min_by(by_fps).map(|s| s.id).filter(|id| Some(*id) != best_session);
+    Ok(GameDetail {
+        first_played: sessions.iter().map(|s| s.started_at).min(),
+        longest_ms: sessions.iter().map(|s| s.duration_ms).max().unwrap_or(0),
+        captured_ms,
+        stutters_per_hour: (captured_ms >= MIN_RANKED_MS).then(|| stutters as f64 * 3_600_000.0 / captured_ms as f64),
+        best_session,
+        worst_session,
+        game,
+        sessions,
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -557,6 +683,47 @@ mod tests {
         set_game_ignored(&conn, index[0].game_id, false).unwrap();
         let index = sync_library(&mut conn, &scan(vec![tool])).unwrap();
         assert!(!index[0].ignored, "a rescan must not undo the user's choice");
+    }
+
+    #[test]
+    fn game_detail_totals_and_rankings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = db::open(&dir.path().join("t.db")).unwrap();
+        sync_library(&mut conn, &scan(vec![game("1", "a.exe")])).unwrap();
+        let gid: i64 = conn.query_row("SELECT id FROM games", [], |r| r.get(0)).unwrap();
+        // (start, length, avg fps, 1% low, stutters)
+        let rows = [
+            (0, 3_600_000, Some(100.0), Some(80.0), 10),
+            (10_000_000, 1_800_000, Some(70.0), Some(40.0), 20),
+            (20_000_000, 30_000, Some(200.0), Some(150.0), 0), // too short to rank
+            (30_000_000, 600_000, None, None, 0),            // no frame capture
+        ];
+        for (start, len, fps, low, stutters) in rows {
+            conn.execute(
+                "INSERT INTO sessions (game_id, started_at, ended_at, state, avg_fps, low_1pct_fps, stutter_count)
+                 VALUES (?1, ?2, ?3, 'complete', ?4, ?5, ?6)",
+                params![gid, start, start + len, fps, low, stutters],
+            )
+            .unwrap();
+        }
+        let d = game_detail(&conn, gid).unwrap();
+        assert_eq!(d.game.session_count, 4);
+        assert_eq!(d.game.total_ms, 3_600_000 + 1_800_000 + 30_000 + 600_000);
+        assert_eq!(d.sessions.len(), 4);
+        assert_eq!(d.sessions[0].started_at, 30_000_000, "newest first");
+        let weighted = (100.0 * 3_600_000.0 + 70.0 * 1_800_000.0 + 200.0 * 30_000.0) / 5_430_000.0;
+        assert!((d.game.avg_fps.unwrap() - weighted).abs() < 1e-9);
+        assert_eq!(d.captured_ms, 5_430_000);
+        assert!((d.stutters_per_hour.unwrap() - 30.0 * 3_600_000.0 / 5_430_000.0).abs() < 1e-9);
+        let id_of = |start: i64| d.sessions.iter().find(|s| s.started_at == start).unwrap().id;
+        assert_eq!(d.best_session, Some(id_of(0)), "the 30 s session is not ranked");
+        assert_eq!(d.worst_session, Some(id_of(10_000_000)));
+        assert_eq!(d.longest_ms, 3_600_000);
+        assert_eq!(d.first_played, Some(0));
+        // The list view agrees with the page.
+        let listed = list_games(&conn).unwrap();
+        assert_eq!(listed[0].total_ms, d.game.total_ms);
+        assert!((listed[0].avg_fps.unwrap() - weighted).abs() < 1e-9);
     }
 
     #[test]

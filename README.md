@@ -2,7 +2,7 @@
 
 Automatic game performance tracking for Windows. SessionScope runs in the tray, notices when a game starts, logs the whole session (frame times, CPU, GPU, temperatures, memory) and shows summaries and trends per game.
 
-Status: **Stage 5** — installed-game discovery (Steam, Epic, GOG, EA app, Ubisoft Connect, Xbox app, user library folders), automatic session start/end, and frame capture with PresentMon (live FPS, per-second samples, 1% / 0.1% lows, stutters) and hardware telemetry (GPU via NVML, CPU per core, RAM, the game's own CPU and memory). Runs in the tray, can start with Windows, single instance. Has its own in-game performance overlay (no RTSS or other software needed). See [docs/ANALYSIS.md](docs/ANALYSIS.md) for the design and the stage plan.
+Status: **Stage 6** — installed-game discovery (Steam, Epic, GOG, EA app, Ubisoft Connect, Xbox app, user library folders), automatic session start/end, and frame capture with PresentMon (live FPS, per-second samples, 1% / 0.1% lows, stutters) and hardware telemetry (GPU via NVML, CPU per core, RAM, the game's own CPU and memory). Runs in the tray, can start with Windows, single instance. Has its own in-game performance overlay (no RTSS or other software needed), a cover-art game library and a page per game with totals, FPS trends and best / weakest sessions. See [docs/ANALYSIS.md](docs/ANALYSIS.md) for the design and the stage plan.
 
 ## How detection works
 
@@ -22,6 +22,16 @@ Status: **Stage 5** — installed-game discovery (Steam, Epic, GOG, EA app, Ubis
 - Start with Windows uses your account's Run entry (no administrator rights, no UAC) and starts in the tray by default.
 - Frame capture without administrator rights needs membership in Performance Log Users. Settings shows whether capture is ready and, if not, offers to join the group (one UAC prompt, active after the next sign-in).
 - Only one SessionScope runs: starting it again opens the existing window.
+
+## Games and stats
+
+![Games](docs/stage6-games.png)
+
+- Games shows every installed or played game as a cover grid (or a list), sortable by recently played, most played or name, with the average FPS on each cover and a "Playing" badge for the running game.
+- Each game has a page: play time, sessions, average FPS and 1% low (weighted by session length), stutters per hour, an FPS-by-session trend, best and weakest session (sessions of a minute or more), play time per day for the last 30 days, and every session with its lows, stutters, GPU load, temperature and present mode.
+- Cover art comes from Steam's own local cache first (no download). For the rest, SessionScope asks Steam's public store once per game: by app id for Steam games, by name for games from other stores (only an exact title or an edition of it is accepted). Images are kept in the data folder. Settings → Library turns downloads off.
+
+![Game page](docs/stage6-game.png)
 
 ## In-game overlay
 

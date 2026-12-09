@@ -1,4 +1,5 @@
 mod applog;
+mod art;
 mod capture;
 mod db;
 mod framestats;
@@ -158,6 +159,7 @@ struct SettingsView {
     capture_rights: &'static str,
     /// Joined Performance Log Users; active after the next sign-in.
     capture_group_pending: bool,
+    fetch_art: bool,
 }
 
 fn settings_view(app: &tauri::AppHandle) -> SettingsView {
@@ -170,6 +172,7 @@ fn settings_view(app: &tauri::AppHandle) -> SettingsView {
         paused: app.state::<Monitor>().paused(),
         capture_rights: rights,
         capture_group_pending: settings.capture_group_requested && rights == "none",
+        fetch_art: settings.fetch_art,
     }
 }
 
@@ -241,6 +244,27 @@ struct OverlayView {
 
 fn overlay_view(app: &tauri::AppHandle) -> OverlayView {
     OverlayView { settings: app.state::<overlay::Overlay>().settings(), rtss_running: rtss::running() }
+}
+
+#[tauri::command]
+fn get_game_detail(state: tauri::State<'_, AppState>, game_id: i64) -> CmdResult<games::GameDetail> {
+    with_db(&state, |conn| games::game_detail(conn, game_id))
+}
+
+/// Cover art downloads on/off; turning them on looks again for missing art.
+#[tauri::command]
+fn set_fetch_art(app: tauri::AppHandle, state: tauri::State<'_, AppState>, enabled: bool) -> CmdResult<SettingsView> {
+    let shell = app.state::<shell::Shell>();
+    let mut settings = shell.settings();
+    settings.fetch_art = enabled;
+    with_db(&state, |conn| shell::save_settings(conn, &settings))?;
+    if let Ok(mut s) = shell.settings.lock() {
+        *s = settings;
+    }
+    if enabled {
+        art::refresh(&app, true);
+    }
+    Ok(settings_view(&app))
 }
 
 #[tauri::command]
@@ -347,6 +371,10 @@ pub fn run() {
                 }
             }
             overlay::init(app.handle(), overlay_settings);
+            {
+                let state = app.state::<AppState>();
+                art::init(app.handle(), state.db_path.clone(), state.data_dir.clone(), state.log.clone());
+            }
             if !std::env::args().any(|a| a == shell::MINIMIZED_ARG) {
                 shell::show_main(app.handle());
             }
@@ -371,6 +399,8 @@ pub fn run() {
             get_overlay_settings,
             set_overlay_settings,
             overlay_content_size,
+            get_game_detail,
+            set_fetch_art,
         ])
         .build(tauri::generate_context!())
         .expect("error while building SessionScope");

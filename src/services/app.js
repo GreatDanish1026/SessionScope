@@ -22,6 +22,9 @@ export const setAutostart = (enabled, minimized) => invoke("set_autostart", { en
 export const setPaused = (paused) => invoke("set_paused", { paused });
 export const joinPerfLogUsers = () => invoke("join_perf_log_users");
 
+export const getGameDetail = (gameId) => invoke("get_game_detail", { gameId });
+export const setFetchArt = (enabled) => invoke("set_fetch_art", { enabled });
+
 export const getOverlaySettings = () => invoke("get_overlay_settings");
 export const setOverlaySettings = (settings) => invoke("set_overlay_settings", { settings });
 

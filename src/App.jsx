@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import Sidebar from "./components/Sidebar";
+import GamePage from "./pages/GamePage";
 import Games from "./pages/Games";
 import Home from "./pages/Home";
 import Settings from "./pages/Settings";
@@ -18,6 +19,11 @@ import {
 
 export default function App() {
   const [page, setPage] = useState("home");
+  const [gameId, setGameId] = useState(null);
+  const openGame = (id) => {
+    setGameId(id);
+    setPage("game");
+  };
   const [status, setStatus] = useState(null);
   const [live, setLive] = useState([]);
   const [games, setGames] = useState([]);
@@ -50,6 +56,7 @@ export default function App() {
     const offs = [
       onEvent("live-changed", setLive),
       onEvent("library-changed", refreshLibrary),
+      onEvent("art-changed", refreshLibrary),
       onEvent("sessions-changed", refreshSessions),
       onEvent("settings-changed", refreshSettings),
       onEvent("paused-changed", refreshSettings),
@@ -60,13 +67,16 @@ export default function App() {
 
   return (
     <div className="app-backdrop flex h-full">
-      <Sidebar active={page} onSelect={setPage} liveCount={live.filter((s) => s.confirmed).length}
+      <Sidebar active={page === "game" ? "games" : page} onSelect={setPage} liveCount={live.filter((s) => s.confirmed).length}
         paused={settings?.paused}
       />
       <main className="flex-1 overflow-y-auto px-10 py-8">
-        {page === "home" && <Home live={live} games={games} sessions={sessions} status={status} overlay={overlay} />}
+        {page === "home" && <Home live={live} games={games} sessions={sessions} status={status} overlay={overlay} onOpenGame={openGame} />}
         {page === "games" && (
-          <Games games={games} folders={folders} scanInfo={scanInfo} onChanged={refreshLibrary} />
+          <Games games={games} folders={folders} scanInfo={scanInfo} onChanged={refreshLibrary} onOpen={openGame} live={live} />
+        )}
+        {page === "game" && gameId != null && (
+          <GamePage key={gameId} gameId={gameId} live={live} onBack={() => setPage("games")} />
         )}
         {page === "settings" && (
           <Settings

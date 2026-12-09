@@ -46,12 +46,20 @@
         "frame-src": "'none'",
         "base-uri": "'self'",
         "form-action": "'none'"
+      },
+      "assetProtocol": {
+        "enable": true,
+        "scope": [
+          "$APPLOCALDATA/art/**"
+        ]
       }
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "publisher": "GreatDanish",
     "copyright": "Copyright (c) 2026 GreatDanish",
     "resources": [

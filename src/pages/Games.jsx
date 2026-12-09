@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Eye, EyeOff, FolderPlus, RefreshCw, Search, X } from "lucide-react";
+import { Eye, EyeOff, FolderPlus, LayoutGrid, List, RefreshCw, Search, X } from "lucide-react";
 
+import GameCover from "../components/GameCover";
 import StoreBadge, { STORES } from "../components/StoreBadge";
 import { formatDuration, formatWhen } from "../lib/format";
 import { rescanLibrary, setGameIgnored, setLibraryFolders } from "../services/app";
@@ -78,7 +79,46 @@ function LibraryFolders({ folders, onChange, onError }) {
   );
 }
 
-export default function Games({ games, folders, scanInfo, onChanged }) {
+const SORTS = {
+  recent: { label: "Recently played", compare: (a, b) => (b.lastPlayed ?? 0) - (a.lastPlayed ?? 0) || a.name.localeCompare(b.name) },
+  played: { label: "Most played", compare: (a, b) => b.totalMs - a.totalMs || a.name.localeCompare(b.name) },
+  name: { label: "Name", compare: (a, b) => a.name.localeCompare(b.name) },
+};
+
+function GameCard({ game, playing, onOpen }) {
+  return (
+    <button onClick={() => onOpen(game.id)} className="group flex min-w-0 flex-col gap-2.5 text-left">
+      <div className="relative transition-transform duration-200 group-hover:-translate-y-1">
+        <GameCover
+          game={game}
+          className={`shadow-lg ring-1 transition-shadow group-hover:shadow-2xl ${
+            playing ? "ring-2 ring-[var(--color-good)]" : "ring-white/5 group-hover:ring-white/20"
+          } ${game.ignored ? "opacity-40" : ""}`}
+        />
+        {playing && (
+          <span className="absolute left-2 top-2 flex items-center gap-1.5 rounded-full bg-black/70 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-white backdrop-blur">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--color-good)]" /> Playing
+          </span>
+        )}
+        {game.avgFps != null && (
+          <span className="tabular absolute bottom-2 right-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[11px] font-semibold text-white backdrop-blur">
+            {game.avgFps.toFixed(0)} <span className="font-normal text-white/70">fps</span>
+          </span>
+        )}
+      </div>
+      <div className="min-w-0 px-0.5">
+        <div className="truncate text-sm font-medium">{game.name}</div>
+        <div className="truncate text-xs text-[var(--color-ink-3)]">
+          {game.totalMs ? `${formatDuration(game.totalMs)} · ${formatWhen(game.lastPlayed)}` : game.installed ? "Not played yet" : "Uninstalled"}
+        </div>
+      </div>
+    </button>
+  );
+}
+
+export default function Games({ games, folders, scanInfo, onChanged, onOpen, live = [] }) {
+  const [view, setView] = useState("grid");
+  const [sort, setSort] = useState("recent");
   const [query, setQuery] = useState("");
   const [store, setStore] = useState("all");
   const [showIgnored, setShowIgnored] = useState(false);
@@ -93,12 +133,15 @@ export default function Games({ games, folders, scanInfo, onChanged }) {
     return c;
   }, [listed]);
 
-  const visible = games.filter(
-    (g) =>
-      (store === "all" || g.store === store) &&
-      (showIgnored || !g.ignored) &&
-      g.name.toLowerCase().includes(query.trim().toLowerCase()),
-  );
+  const visible = games
+    .filter(
+      (g) =>
+        (store === "all" || g.store === store) &&
+        (showIgnored || !g.ignored) &&
+        g.name.toLowerCase().includes(query.trim().toLowerCase()),
+    )
+    .sort(SORTS[sort].compare);
+  const playing = new Set(live.filter((l) => l.confirmed).map((l) => l.gameId));
 
   async function toggleIgnored(game) {
     try {
@@ -145,8 +188,6 @@ export default function Games({ games, folders, scanInfo, onChanged }) {
         </div>
       )}
 
-      <LibraryFolders folders={folders} onChange={onChanged} onError={setError} />
-
       <section className="card px-5 py-4">
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex flex-1 items-center gap-2 rounded-lg bg-[var(--color-raised)] px-3 py-2">
@@ -157,6 +198,32 @@ export default function Games({ games, folders, scanInfo, onChanged }) {
               placeholder="Search games"
               className="w-full bg-transparent text-sm outline-none placeholder:text-[var(--color-ink-3)]"
             />
+          </div>
+          <select
+            value={sort}
+            onChange={(e) => setSort(e.target.value)}
+            className="rounded-lg bg-[var(--color-raised)] px-3 py-2 text-xs text-[var(--color-ink)] outline-none"
+          >
+            {Object.entries(SORTS).map(([key, s]) => (
+              <option key={key} value={key}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+          <div className="flex rounded-lg bg-[var(--color-raised)] p-0.5">
+            {[
+              ["grid", LayoutGrid, "Covers"],
+              ["list", List, "List"],
+            ].map(([id, Icon, title]) => (
+              <button
+                key={id}
+                title={title}
+                onClick={() => setView(id)}
+                className={`rounded-md p-1.5 ${view === id ? "bg-[var(--color-axis)] text-[var(--color-ink)]" : "text-[var(--color-ink-3)] hover:text-[var(--color-ink)]"}`}
+              >
+                <Icon size={15} />
+              </button>
+            ))}
           </div>
           <button
             onClick={() => setShowIgnored(!showIgnored)}
@@ -183,7 +250,16 @@ export default function Games({ games, folders, scanInfo, onChanged }) {
             ))}
         </div>
 
-        <div className="mt-4">
+        {view === "grid" && (
+          <div className="mt-5 grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-x-5 gap-y-6">
+            {visible.map((g) => (
+              <GameCard key={g.id} game={g} playing={playing.has(g.id)} onOpen={onOpen} />
+            ))}
+          </div>
+        )}
+        {view === "grid" && !visible.length && <div className="px-2 py-6 text-sm text-[var(--color-ink-2)]">No games match.</div>}
+
+        {view === "list" && <div className="mt-4">
           <div className="grid grid-cols-[1fr_7rem_6rem_7rem_8rem_4rem] gap-3 border-b border-[var(--color-hairline)] px-2 pb-2 text-xs text-[var(--color-ink-3)]">
             <span>Game</span>
             <span>Store</span>
@@ -197,8 +273,8 @@ export default function Games({ games, folders, scanInfo, onChanged }) {
               key={g.id}
               className="group grid grid-cols-[1fr_7rem_6rem_7rem_8rem_4rem] items-center gap-3 rounded-lg border-b border-[var(--color-hairline)] px-2 py-2.5 last:border-b-0 hover:bg-[var(--color-raised)]/40"
             >
-              <div className={`min-w-0 ${g.ignored ? "opacity-50" : ""}`}>
-                <div className="truncate text-sm font-medium">
+              <div className={`min-w-0 cursor-pointer ${g.ignored ? "opacity-50" : ""}`} onClick={() => onOpen(g.id)}>
+                <div className="truncate text-sm font-medium hover:text-[var(--color-accent)]">
                   {g.name}
                   {g.ignored && <span className="ml-2 text-xs text-[var(--color-ink-3)]">ignored</span>}
                   {!g.installed && <span className="ml-2 text-xs text-[var(--color-ink-3)]">uninstalled</span>}
@@ -227,8 +303,10 @@ export default function Games({ games, folders, scanInfo, onChanged }) {
             </div>
           ))}
           {!visible.length && <div className="px-2 py-6 text-sm text-[var(--color-ink-2)]">No games match.</div>}
-        </div>
+        </div>}
       </section>
+
+      <LibraryFolders folders={folders} onChange={onChanged} onError={setError} />
     </div>
   );
 }

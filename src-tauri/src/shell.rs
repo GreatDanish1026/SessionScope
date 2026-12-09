@@ -27,11 +27,13 @@ pub struct AppSettings {
     pub minimize_to_tray: bool,
     /// Asked to join Performance Log Users; waiting for the next sign-in.
     pub capture_group_requested: bool,
+    /// Download missing cover art from Steam's store (names / app ids only).
+    pub fetch_art: bool,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
-        AppSettings { close_to_tray: true, minimize_to_tray: false, capture_group_requested: false }
+        AppSettings { close_to_tray: true, minimize_to_tray: false, capture_group_requested: false, fetch_art: true }
     }
 }
 

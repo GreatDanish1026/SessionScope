@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AlertTriangle, CheckCircle2, Loader2, MonitorUp, Pause, Play, ShieldCheck } from "lucide-react";
 
-import { joinPerfLogUsers, setAutostart, setPaused, setTrayOptions } from "../services/app";
+import { joinPerfLogUsers, setAutostart, setFetchArt, setPaused, setTrayOptions } from "../services/app";
 import OverlaySettings from "./OverlaySettings";
 
 function Toggle({ checked, onChange, disabled }) {
@@ -172,6 +172,15 @@ export default function Settings({ settings, status, onChanged, overlay, onOverl
             Windows starts another copy of SessionScope. Turn this off and on to use this one.
           </div>
         )}
+      </Section>
+
+      <Section title="Library">
+        <Row
+          title="Download missing cover art"
+          detail="Covers come from Steam's own cache first. For the rest, SessionScope asks Steam's store by game name, once per game, and keeps the images locally."
+        >
+          <Toggle checked={settings.fetchArt} onChange={(on) => run(setFetchArt(on))} />
+        </Row>
       </Section>
 
       <Section title="Window">
