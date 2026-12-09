@@ -2,12 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Archive, Cpu, Gauge, Layers, MonitorPlay, Save, Tag, Timer, TrendingDown, X, Zap } from "lucide-react";
 
 import ConfirmDialog, { DeleteButton } from "../components/ConfirmDialog";
+import ExportButton from "../components/ExportButton";
 import FrameHistogram from "../components/FrameHistogram";
 import GameCover from "../components/GameCover";
 import StoreBadge from "../components/StoreBadge";
 import UChart, { AXIS_SIZE, formatClock } from "../components/UChart";
 import { formatDuration } from "../lib/format";
-import { allSessionTags, deleteSession, getSessionDetail, setSessionNotes } from "../services/app";
+import { allSessionTags, deleteSession, exportSession, getSessionDetail, setSessionNotes } from "../services/app";
 
 const num = (v, d = 0) =>
   v == null ? "—" : v.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -495,6 +496,11 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
             {[s.gpuName, s.gpuDriver && `driver ${s.gpuDriver}`, s.cpuName, s.presentRuntime, s.presentMode].filter(Boolean).join(" · ")}
           </div>
         </div>
+        <ExportButton
+          defaultName={`${s.gameName} ${new Date(s.startedAt).toISOString().slice(0, 16).replace("T", " ").replace(":", "-")}`}
+          run={(path) => exportSession(s.id, path)}
+          describe={(n) => (n ? `${n.toLocaleString()} seconds exported` : "Summary exported")}
+        />
         <DeleteButton
           label="Delete session"
           disabled={s.endedAt == null}

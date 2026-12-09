@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import { History, NotebookPen, Search, SearchX, ShieldAlert, Tag } from "lucide-react";
 
 import EmptyState, { EmptyAction } from "../components/EmptyState";
+import ExportButton from "../components/ExportButton";
 
 import GameCover from "../components/GameCover";
 import { formatDuration, formatWhen } from "../lib/format";
-import { listSessions, onEvent } from "../services/app";
+import { exportSessions, listSessions, onEvent } from "../services/app";
 
 const num = (v) => (v == null ? "—" : v.toLocaleString(undefined, { maximumFractionDigits: 0 }));
 
@@ -45,12 +46,20 @@ export default function Sessions({ games, onOpen }) {
 
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-6">
-      <header>
+      <header className="flex items-end justify-between gap-4">
+        <div>
         <h1 className="text-2xl font-semibold tracking-tight">Sessions</h1>
         <p className="mt-1 text-sm text-[var(--color-ink-2)]">
           {visible.length} session{visible.length === 1 ? "" : "s"} · {formatDuration(totalMs)} played. Open one for its
           full timeline.
         </p>
+        </div>
+        <ExportButton
+          label="Export all"
+          defaultName={`SessionScope sessions ${new Date().toISOString().slice(0, 10)}`}
+          run={exportSessions}
+          describe={(n) => `${n.toLocaleString()} session${n === 1 ? "" : "s"} exported`}
+        />
       </header>
 
       <section className="card px-5 py-4">

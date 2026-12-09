@@ -604,6 +604,8 @@ impl Worker {
                 games::set_capture_status(conn, session_id, &status);
                 if let Err(e) = games::end_session(conn, session_id, ended_at) {
                     self.log.line(format!("Could not end session: {e}"));
+                } else {
+                    crate::shell::notify_session_end(&self.app, conn, session_id);
                 }
                 self.log.line(format!("Game ended: {} session {session_id}", name(game_id)));
             }

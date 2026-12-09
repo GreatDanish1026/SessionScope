@@ -1,8 +1,20 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, Database, Loader2, MonitorUp, Pause, Play, ShieldCheck } from "lucide-react";
+import { AlertTriangle, BellRing, CheckCircle2, Database, ExternalLink, FileText, FolderOpen, Code, Loader2, MonitorUp, Pause, Play, ShieldCheck } from "lucide-react";
 
 import { formatWhen } from "../lib/format";
-import { getDataInfo, joinPerfLogUsers, onEvent, setAutostart, setFetchArt, setPaused, setRetention, setTrayOptions } from "../services/app";
+import {
+  getDataInfo,
+  joinPerfLogUsers,
+  onEvent,
+  openTarget,
+  setAutostart,
+  setFetchArt,
+  setNotifySessionEnd,
+  setPaused,
+  setRetention,
+  setTrayOptions,
+  testNotification,
+} from "../services/app";
 import OverlaySettings from "./OverlaySettings";
 
 export function Toggle({ checked, onChange, disabled }) {
@@ -183,6 +195,84 @@ function DataSection({ settings, run }) {
   );
 }
 
+function LinkButton({ icon: Icon, label, target, onError }) {
+  return (
+    <button
+      onClick={() => openTarget(target).catch((e) => onError(String(e)))}
+      className="flex items-center gap-2 rounded-lg bg-[var(--color-raised)] px-3 py-2 text-sm hover:bg-[var(--color-axis)]"
+    >
+      <Icon size={15} color="var(--color-accent)" /> {label}
+    </button>
+  );
+}
+
+const CREDITS = [
+  ["PresentMon", "Intel", "MIT", "frame timing"],
+  ["Tauri", "Tauri Programme", "MIT / Apache-2.0", "app shell"],
+  ["SQLite", "SQLite authors", "public domain", "session database"],
+  ["uPlot", "Leon Sorokin", "MIT", "charts"],
+  ["React", "Meta", "MIT", "interface"],
+  ["Lucide", "Lucide contributors", "ISC", "icons"],
+];
+
+function About({ status, onError }) {
+  return (
+    <section className="card overflow-hidden">
+      <div className="flex items-center gap-5 border-b border-[var(--color-hairline)] p-6">
+        <div className="grid h-14 w-14 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-[#3b9cff] to-[#9a80fb] shadow-lg">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="white" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 12h4l3-8 4 16 3-8h4" />
+          </svg>
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="text-lg font-semibold">SessionScope</div>
+          <div className="text-sm text-[var(--color-ink-2)]">
+            Version {status.version} · by GreatDanish · MIT licence · free and open source
+          </div>
+        </div>
+        <LinkButton icon={Code} label="GitHub" target="repo" onError={onError} />
+      </div>
+      <div className="p-6">
+        <div className="flex flex-wrap gap-2">
+          <LinkButton icon={FolderOpen} label="Open data folder" target="data" onError={onError} />
+          <LinkButton icon={FileText} label="Show log file" target="log" onError={onError} />
+          <LinkButton icon={ExternalLink} label="Releases" target="releases" onError={onError} />
+          <LinkButton icon={ExternalLink} label="Report a problem" target="issues" onError={onError} />
+        </div>
+        <div className="mt-5 grid gap-x-8 gap-y-1 text-xs text-[var(--color-ink-3)] sm:grid-cols-2">
+          <div>
+            Data folder <span className="text-[var(--color-ink-2)]">{status.dataDir}</span>
+          </div>
+          <div>
+            PresentMon{" "}
+            <span className="text-[var(--color-ink-2)]">
+              {status.presentMon.version}
+              {status.presentMon.verified ? " · signature checked" : ""}
+            </span>
+          </div>
+        </div>
+        <h3 className="mb-2 mt-6 text-xs font-medium uppercase tracking-wider text-[var(--color-ink-2)]">Built with</h3>
+        <div className="grid gap-x-8 gap-y-1.5 text-sm sm:grid-cols-2">
+          {CREDITS.map(([name, by, licence, role]) => (
+            <div key={name} className="flex items-baseline justify-between gap-3">
+              <span>
+                {name} <span className="text-xs text-[var(--color-ink-3)]">· {role}</span>
+              </span>
+              <span className="text-xs text-[var(--color-ink-3)]">
+                {by}, {licence}
+              </span>
+            </div>
+          ))}
+        </div>
+        <p className="mt-5 text-xs text-[var(--color-ink-3)]">
+          Everything SessionScope records stays on this PC. The only network requests are cover art from Steam's store
+          (game names only), and only while that setting is on.
+        </p>
+      </div>
+    </section>
+  );
+}
+
 export default function Settings({ settings, status, onChanged, overlay, onOverlayChanged }) {
   const [error, setError] = useState(null);
   if (!settings) return null;
@@ -228,6 +318,20 @@ export default function Settings({ settings, status, onChanged, overlay, onOverl
           </button>
         </Row>
         <CaptureRights settings={settings} onChanged={onChanged} />
+        <Row
+          title="Notify when a session ends"
+          detail="A Windows notification with the average FPS, 1% low and stutters after each session of a minute or more."
+        >
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => testNotification().catch((e) => setError(String(e)))}
+              className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-[var(--color-ink-2)] hover:bg-[var(--color-raised)] hover:text-[var(--color-ink)]"
+            >
+              <BellRing size={13} /> Show an example
+            </button>
+            <Toggle checked={settings.notifySessionEnd} onChange={(on) => run(setNotifySessionEnd(on))} />
+          </div>
+        </Row>
       </Section>
 
       <OverlaySettings view={overlay} onChanged={onOverlayChanged} />
@@ -280,17 +384,7 @@ export default function Settings({ settings, status, onChanged, overlay, onOverl
         </Row>
       </Section>
 
-      {status && (
-        <Section title="About">
-          <Row title="Version" detail={`SessionScope ${status.version}`} />
-          <Row title="Data folder" detail={status.dataDir} />
-          <Row title="Log" detail={status.logPath} />
-          <Row
-            title="PresentMon"
-            detail={`${status.presentMon.version}${status.presentMon.verified ? " · signature checked" : ""}`}
-          />
-        </Section>
-      )}
+      {status && <About status={status} onError={setError} />}
     </div>
   );
 }

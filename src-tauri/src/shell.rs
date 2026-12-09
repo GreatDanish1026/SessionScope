@@ -36,6 +36,8 @@ pub struct AppSettings {
     /// Drop per-second timelines older than this many days, keeping the
     /// session summary (None: keep).
     pub keep_timelines_days: Option<u32>,
+    /// A Windows notification with the numbers when a session ends.
+    pub notify_session_end: bool,
 }
 
 impl Default for AppSettings {
@@ -48,6 +50,7 @@ impl Default for AppSettings {
             setup_done: false,
             keep_sessions_days: None,
             keep_timelines_days: None,
+            notify_session_end: true,
         }
     }
 }
@@ -66,6 +69,62 @@ pub fn load_settings(conn: &Connection) -> AppSettings {
 
 pub fn save_settings(conn: &Connection, settings: &AppSettings) -> Result<(), String> {
     games::set_setting(conn, SETTINGS_KEY, settings)
+}
+
+fn short_duration(ms: i64) -> String {
+    let m = (ms + 30_000) / 60_000;
+    if m >= 60 {
+        format!("{} h {} m", m / 60, m % 60)
+    } else {
+        format!("{} m", m.max(1))
+    }
+}
+
+/// Text of the session-end notification, or None for sessions too short to
+/// be worth one (launchers, crashes at start).
+pub fn session_end_text(
+    game: &str,
+    duration_ms: i64,
+    avg_fps: Option<f64>,
+    low_1pct: Option<f64>,
+    stutters: Option<i64>,
+) -> Option<(String, String)> {
+    if duration_ms < 60_000 {
+        return None;
+    }
+    let title = format!("{game} · {}", short_duration(duration_ms));
+    let body = match avg_fps {
+        Some(avg) => {
+            let stutters = stutters.unwrap_or(0);
+            format!(
+                "{avg:.0} fps average · 1% low {} · {stutters} stutter{}",
+                low_1pct.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into()),
+                if stutters == 1 { "" } else { "s" }
+            )
+        }
+        None => "Play time logged. No frame data this time.".into(),
+    };
+    Some((title, body))
+}
+
+/// Shows the session-end notification if it is turned on.
+pub fn notify_session_end(app: &AppHandle, conn: &Connection, session_id: i64) {
+    use tauri_plugin_notification::NotificationExt;
+    let Some(shell) = app.try_state::<Shell>() else { return };
+    if !shell.settings().notify_session_end {
+        return;
+    }
+    let row = conn.query_row(
+        "SELECT g.name, COALESCE(s.ended_at, s.started_at) - s.started_at, s.avg_fps, s.low_1pct_fps, s.stutter_count
+         FROM sessions s JOIN games g ON g.id = s.game_id WHERE s.id = ?1",
+        [session_id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    );
+    if let Ok((game, duration, avg, low, stutters)) = row {
+        if let Some((title, body)) = session_end_text(&game, duration, avg, low, stutters) {
+            let _ = app.notification().builder().title(title).body(body).show();
+        }
+    }
 }
 
 /// Shell state shared by the tray, window events and commands.
@@ -321,5 +380,20 @@ pub fn sync_autostart_item(app: &AppHandle) {
 pub fn set_tooltip(app: &AppHandle, text: &str) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let _ = tray.set_tooltip(Some(text));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_end_text_skips_short_sessions_and_reads_well() {
+        assert_eq!(session_end_text("A", 59_000, Some(60.0), Some(40.0), Some(2)), None);
+        let (title, body) = session_end_text("Game", 83 * 60_000, Some(97.4), Some(61.2), Some(1)).unwrap();
+        assert_eq!(title, "Game · 1 h 23 m");
+        assert_eq!(body, "97 fps average · 1% low 61 · 1 stutter");
+        let (_, body) = session_end_text("Game", 5 * 60_000, None, None, None).unwrap();
+        assert!(body.contains("No frame data"));
     }
 }

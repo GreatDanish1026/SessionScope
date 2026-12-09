@@ -3,6 +3,7 @@ mod applog;
 mod art;
 mod capture;
 mod db;
+mod export;
 mod framestats;
 mod games;
 mod library;
@@ -165,6 +166,7 @@ struct SettingsView {
     setup_done: bool,
     keep_sessions_days: Option<u32>,
     keep_timelines_days: Option<u32>,
+    notify_session_end: bool,
 }
 
 fn settings_view(app: &tauri::AppHandle) -> SettingsView {
@@ -181,6 +183,7 @@ fn settings_view(app: &tauri::AppHandle) -> SettingsView {
         setup_done: settings.setup_done,
         keep_sessions_days: settings.keep_sessions_days,
         keep_timelines_days: settings.keep_timelines_days,
+        notify_session_end: settings.notify_session_end,
     }
 }
 
@@ -365,6 +368,68 @@ fn run_retention(app: &tauri::AppHandle) {
 }
 
 #[tauri::command]
+fn set_notify_session_end(app: tauri::AppHandle, state: tauri::State<'_, AppState>, enabled: bool) -> CmdResult<SettingsView> {
+    let shell = app.state::<shell::Shell>();
+    let mut settings = shell.settings();
+    settings.notify_session_end = enabled;
+    with_db(&state, |conn| shell::save_settings(conn, &settings))?;
+    if let Ok(mut s) = shell.settings.lock() {
+        *s = settings;
+    }
+    Ok(settings_view(&app))
+}
+
+/// Shows what a session-end notification looks like (Settings button).
+#[tauri::command]
+fn test_notification(app: tauri::AppHandle) -> CmdResult<()> {
+    use tauri_plugin_notification::NotificationExt;
+    let (title, body) = shell::session_end_text("Your game", 83 * 60_000, Some(97.4), Some(61.2), Some(4)).unwrap_or_default();
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|e| format!("Windows refused the notification: {e}"))
+}
+
+#[tauri::command]
+fn export_session(state: tauri::State<'_, AppState>, session_id: i64, path: String) -> CmdResult<usize> {
+    let path = PathBuf::from(path);
+    let n = with_db(&state, |conn| export::session(conn, session_id, &path))?;
+    state.log.line(format!("Session {session_id} exported to {}", path.display()));
+    Ok(n)
+}
+
+#[tauri::command]
+fn export_sessions(state: tauri::State<'_, AppState>, path: String) -> CmdResult<usize> {
+    let path = PathBuf::from(path);
+    let n = with_db(&state, |conn| export::all_sessions(conn, &path))?;
+    state.log.line(format!("{n} sessions exported to {}", path.display()));
+    Ok(n)
+}
+
+const REPO_URL: &str = "https://github.com/GreatDanish1026/SessionScope";
+
+/// Opens one of a fixed set of places (never a path or URL from the page).
+#[tauri::command]
+fn open_target(state: tauri::State<'_, AppState>, target: String) -> CmdResult<()> {
+    let arg = match target.as_str() {
+        "data" => state.data_dir.display().to_string(),
+        "log" => format!("/select,{}", state.log.path().display()),
+        "repo" => REPO_URL.to_string(),
+        "releases" => format!("{REPO_URL}/releases"),
+        "issues" => format!("{REPO_URL}/issues"),
+        "license" => format!("{REPO_URL}/blob/main/LICENSE"),
+        other => return Err(format!("Unknown place: {other}")),
+    };
+    std::process::Command::new("explorer.exe")
+        .arg(arg)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Could not open it: {e}"))
+}
+
+#[tauri::command]
 fn all_session_tags(state: tauri::State<'_, AppState>) -> CmdResult<Vec<String>> {
     with_db(&state, |conn| Ok(analysis::all_tags(conn)))
 }
@@ -464,6 +529,7 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -562,6 +628,11 @@ pub fn run() {
             delete_game_history,
             get_data_info,
             set_retention,
+            set_notify_session_end,
+            test_notification,
+            export_session,
+            export_sessions,
+            open_target,
         ])
         .build(tauri::generate_context!())
         .expect("error while building SessionScope");

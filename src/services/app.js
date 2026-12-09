@@ -32,6 +32,11 @@ export const finishSetup = () => invoke("finish_setup");
 export const deleteSession = (sessionId) => invoke("delete_session", { sessionId });
 export const deleteGameHistory = (gameId) => invoke("delete_game_history", { gameId });
 export const getDataInfo = () => invoke("get_data_info");
+export const exportSession = (sessionId, path) => invoke("export_session", { sessionId, path });
+export const exportSessions = (path) => invoke("export_sessions", { path });
+export const setNotifySessionEnd = (enabled) => invoke("set_notify_session_end", { enabled });
+export const testNotification = () => invoke("test_notification");
+export const openTarget = (target) => invoke("open_target", { target });
 export const setRetention = (keepSessionsDays, keepTimelinesDays) =>
   invoke("set_retention", { keepSessionsDays, keepTimelinesDays });
 
