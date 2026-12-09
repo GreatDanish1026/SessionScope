@@ -4,7 +4,7 @@ import { AlertTriangle, CheckCircle2, Loader2, MonitorUp, Pause, Play, ShieldChe
 import { joinPerfLogUsers, setAutostart, setFetchArt, setPaused, setTrayOptions } from "../services/app";
 import OverlaySettings from "./OverlaySettings";
 
-function Toggle({ checked, onChange, disabled }) {
+export function Toggle({ checked, onChange, disabled }) {
   return (
     <button
       role="switch"
@@ -22,7 +22,7 @@ function Toggle({ checked, onChange, disabled }) {
   );
 }
 
-function Row({ title, detail, children }) {
+export function Row({ title, detail, children }) {
   return (
     <div className="flex items-center gap-6 border-t border-[var(--color-hairline)] py-4 first:border-t-0 first:pt-0 last:pb-0">
       <div className="min-w-0 flex-1">
@@ -43,7 +43,7 @@ function Section({ title, children }) {
   );
 }
 
-function CaptureRights({ settings, onChanged }) {
+export function CaptureRights({ settings, onChanged, title = "Frame capture" }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const rights = settings.captureRights;
@@ -63,7 +63,7 @@ function CaptureRights({ settings, onChanged }) {
   if (rights !== "none") {
     return (
       <Row
-        title="Frame capture"
+        title={title}
         detail={
           rights === "elevated"
             ? "Running as administrator: PresentMon can record frames."
@@ -78,7 +78,7 @@ function CaptureRights({ settings, onChanged }) {
   }
   return (
     <Row
-      title="Frame capture"
+      title={title}
       detail={
         settings.captureGroupPending
           ? "Added to Performance Log Users. Sign out of Windows and back in to finish."

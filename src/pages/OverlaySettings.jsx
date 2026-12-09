@@ -76,7 +76,7 @@ function shortcutFrom(e) {
   return { value: [...mods, key].join("+") };
 }
 
-function HotkeyField({ value, onChange }) {
+export function HotkeyField({ value, onChange }) {
   const [recording, setRecording] = useState(false);
   const [hint, setHint] = useState(null);
 

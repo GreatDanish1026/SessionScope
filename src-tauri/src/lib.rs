@@ -161,6 +161,7 @@ struct SettingsView {
     /// Joined Performance Log Users; active after the next sign-in.
     capture_group_pending: bool,
     fetch_art: bool,
+    setup_done: bool,
 }
 
 fn settings_view(app: &tauri::AppHandle) -> SettingsView {
@@ -174,6 +175,7 @@ fn settings_view(app: &tauri::AppHandle) -> SettingsView {
         capture_rights: rights,
         capture_group_pending: settings.capture_group_requested && rights == "none",
         fetch_art: settings.fetch_art,
+        setup_done: settings.setup_done,
     }
 }
 
@@ -280,6 +282,20 @@ fn get_game_detail(state: tauri::State<'_, AppState>, game_id: i64) -> CmdResult
     with_db(&state, |conn| games::game_detail(conn, game_id))
 }
 
+/// The first-run setup page is done; it does not show again.
+#[tauri::command]
+fn finish_setup(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> CmdResult<SettingsView> {
+    let shell = app.state::<shell::Shell>();
+    let mut settings = shell.settings();
+    settings.setup_done = true;
+    with_db(&state, |conn| shell::save_settings(conn, &settings))?;
+    if let Ok(mut s) = shell.settings.lock() {
+        *s = settings;
+    }
+    state.log.line("First-run setup finished");
+    Ok(settings_view(&app))
+}
+
 /// Cover art downloads on/off; turning them on looks again for missing art.
 #[tauri::command]
 fn set_fetch_art(app: tauri::AppHandle, state: tauri::State<'_, AppState>, enabled: bool) -> CmdResult<SettingsView> {
@@ -367,7 +383,11 @@ pub fn run() {
         )
         .on_window_event(shell::on_window_event)
         .setup(|app| {
-            let data_dir = app.path().app_local_data_dir()?;
+            // SESSIONSCOPE_DATA_DIR points at another data folder (tests, portable use).
+            let data_dir = match std::env::var_os("SESSIONSCOPE_DATA_DIR") {
+                Some(dir) => std::path::PathBuf::from(dir),
+                None => app.path().app_local_data_dir()?,
+            };
             let db_path = data_dir.join(db::DB_FILE);
             let conn = db::open(&db_path)?;
             let log = applog::AppLog::new(data_dir.join("sessionscope.log"));
@@ -434,6 +454,7 @@ pub fn run() {
             set_session_notes,
             all_session_tags,
             set_fetch_art,
+            finish_setup,
         ])
         .build(tauri::generate_context!())
         .expect("error while building SessionScope");

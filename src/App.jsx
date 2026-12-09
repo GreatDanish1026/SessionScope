@@ -4,6 +4,7 @@ import Sidebar from "./components/Sidebar";
 import GamePage from "./pages/GamePage";
 import SessionPage from "./pages/SessionPage";
 import Sessions from "./pages/Sessions";
+import Setup from "./pages/Setup";
 import Games from "./pages/Games";
 import Home from "./pages/Home";
 import Settings from "./pages/Settings";
@@ -74,6 +75,22 @@ export default function App() {
     ];
     return () => offs.forEach((off) => off());
   }, [refreshLibrary, refreshSessions]);
+
+  if (settings && !settings.setupDone) {
+    return (
+      <Setup
+        settings={settings}
+        games={games}
+        overlay={overlay}
+        onSettings={setSettings}
+        onOverlay={setOverlay}
+        onDone={(next) => {
+          setSettings(next);
+          setPage("home");
+        }}
+      />
+    );
+  }
 
   return (
     <div className="app-backdrop flex h-full">

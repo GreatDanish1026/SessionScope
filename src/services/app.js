@@ -28,6 +28,7 @@ export const setSessionNotes = (sessionId, notes, tags) => invoke("set_session_n
 export const allSessionTags = () => invoke("all_session_tags");
 export const getGameDetail = (gameId) => invoke("get_game_detail", { gameId });
 export const setFetchArt = (enabled) => invoke("set_fetch_art", { enabled });
+export const finishSetup = () => invoke("finish_setup");
 
 export const getOverlaySettings = () => invoke("get_overlay_settings");
 export const setOverlaySettings = (settings) => invoke("set_overlay_settings", { settings });

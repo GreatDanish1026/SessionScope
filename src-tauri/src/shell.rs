@@ -29,16 +29,32 @@ pub struct AppSettings {
     pub capture_group_requested: bool,
     /// Download missing cover art from Steam's store (names / app ids only).
     pub fetch_art: bool,
+    /// The first-run setup page was finished (or skipped).
+    pub setup_done: bool,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
-        AppSettings { close_to_tray: true, minimize_to_tray: false, capture_group_requested: false, fetch_art: true }
+        AppSettings {
+            close_to_tray: true,
+            minimize_to_tray: false,
+            capture_group_requested: false,
+            fetch_art: true,
+            setup_done: false,
+        }
     }
 }
 
 pub fn load_settings(conn: &Connection) -> AppSettings {
-    games::get_setting(conn, SETTINGS_KEY).unwrap_or_default()
+    let mut settings: AppSettings = games::get_setting(conn, SETTINGS_KEY).unwrap_or_default();
+    // Installs from before the setup page already have sessions: no setup.
+    if !settings.setup_done
+        && conn.query_row("SELECT EXISTS(SELECT 1 FROM sessions)", [], |r| r.get::<_, bool>(0)).unwrap_or(false)
+    {
+        settings.setup_done = true;
+        let _ = save_settings(conn, &settings);
+    }
+    settings
 }
 
 pub fn save_settings(conn: &Connection, settings: &AppSettings) -> Result<(), String> {
