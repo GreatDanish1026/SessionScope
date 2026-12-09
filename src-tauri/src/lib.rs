@@ -9,6 +9,7 @@ mod games;
 mod library;
 mod matcher;
 mod monitor;
+mod notify;
 mod overlay;
 mod presentmon;
 mod procs;
@@ -382,14 +383,14 @@ fn set_notify_session_end(app: tauri::AppHandle, state: tauri::State<'_, AppStat
 /// Shows what a session-end notification looks like (Settings button).
 #[tauri::command]
 fn test_notification(app: tauri::AppHandle) -> CmdResult<()> {
-    use tauri_plugin_notification::NotificationExt;
     let (title, body) = shell::session_end_text("Your game", 83 * 60_000, Some(97.4), Some(61.2), Some(4)).unwrap_or_default();
-    app.notification()
-        .builder()
-        .title(title)
-        .body(body)
-        .show()
-        .map_err(|e| format!("Windows refused the notification: {e}"))
+    notify::show(&app, &title, &body, None)
+}
+
+/// A session a clicked notification asked to open before the window loaded.
+#[tauri::command]
+fn take_pending_open() -> Option<i64> {
+    notify::take_pending_open()
 }
 
 #[tauri::command]
@@ -529,7 +530,6 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -567,6 +567,9 @@ pub fn run() {
                 }
             }
             log.line(format!("Frame capture rights: {}", system::capture_rights()));
+            if let Err(e) = notify::register(app.handle(), &data_dir) {
+                log.line(e);
+            }
             app.manage(AppState { db: Mutex::new(conn), db_path, data_dir, log });
 
             shell::create_tray(app.handle(), settings)?;
@@ -630,6 +633,7 @@ pub fn run() {
             set_retention,
             set_notify_session_end,
             test_notification,
+            take_pending_open,
             export_session,
             export_sessions,
             open_target,

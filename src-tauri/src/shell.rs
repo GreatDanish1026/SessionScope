@@ -109,7 +109,6 @@ pub fn session_end_text(
 
 /// Shows the session-end notification if it is turned on.
 pub fn notify_session_end(app: &AppHandle, conn: &Connection, session_id: i64) {
-    use tauri_plugin_notification::NotificationExt;
     let Some(shell) = app.try_state::<Shell>() else { return };
     if !shell.settings().notify_session_end {
         return;
@@ -122,7 +121,7 @@ pub fn notify_session_end(app: &AppHandle, conn: &Connection, session_id: i64) {
     );
     if let Ok((game, duration, avg, low, stutters)) = row {
         if let Some((title, body)) = session_end_text(&game, duration, avg, low, stutters) {
-            let _ = app.notification().builder().title(title).body(body).show();
+            let _ = crate::notify::show(app, &title, &body, Some(session_id));
         }
     }
 }

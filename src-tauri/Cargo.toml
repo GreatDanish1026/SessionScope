@@ -24,11 +24,11 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-global-shortcut = "2"
-tauri-plugin-notification = "2"
 ureq = "3"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
+tauri-winrt-notification = "0.8"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

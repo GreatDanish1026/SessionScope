@@ -18,6 +18,7 @@ import {
   listGames,
   onEvent,
   recentSessions,
+  takePendingOpen,
 } from "./services/app";
 
 export default function App() {
@@ -75,6 +76,18 @@ export default function App() {
     ];
     return () => offs.forEach((off) => off());
   }, [refreshLibrary, refreshSessions]);
+
+  // A clicked session-end notification opens that session.
+  useEffect(() => {
+    const open = (id) => {
+      setSessionBack("sessions");
+      setSessionId(id);
+      setPage("session");
+      takePendingOpen();
+    };
+    takePendingOpen().then((id) => id != null && open(id), console.error);
+    return onEvent("open-session", open);
+  }, []);
 
   if (settings && !settings.setupDone) {
     return (
