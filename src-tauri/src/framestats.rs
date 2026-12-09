@@ -6,6 +6,10 @@
 //! into the game's numbers). Closed seconds become `SecondSample`s and feed a
 //! whole-session frame-time histogram (0.1 ms buckets up to 250 ms), which
 //! gives exact-enough 1% / 0.1% lows without keeping every frame.
+//!
+//! FPS counts presents; frame times, lows and stutters use display pacing
+//! (time between frames reaching the screen), so frame generation's
+//! back-to-back presents do not read as constant stutter.
 
 use std::collections::HashMap;
 
@@ -329,21 +333,33 @@ impl SessionFrames {
         let chain = chain.to_string();
         let main: Vec<&Frame> = frames.iter().filter(|f| f.pid == pid && f.swap_chain == chain).collect();
 
-        let mut times: Vec<f64> = main.iter().map(|f| f.frame_ms).collect();
-        times.sort_by(f64::total_cmp);
-        let p50 = percentile_sorted(&times, 0.5);
+        // Pacing = what reaches the screen: time between display changes of
+        // displayed frames. Time between presents misleads with frame
+        // generation (real + generated frame presented back to back: 0.8 ms /
+        // 16 ms pairs at an even 120 fps on screen). Without display data
+        // (tracking off, most frames dropped) fall back to present intervals.
+        let shown: Vec<f64> = main.iter().filter_map(|f| f.displayed_ms).collect();
+        let mut pacing: Vec<f64> = if shown.len() * 2 >= main.len() {
+            shown
+        } else {
+            main.iter().map(|f| f.frame_ms).collect()
+        };
+        pacing.sort_by(f64::total_cmp);
+        let p50 = percentile_sorted(&pacing, 0.5);
         let reference = self.reference_p50.unwrap_or(p50);
-        let sum: f64 = times.iter().sum();
+        let present_sum: f64 = main.iter().map(|f| f.frame_ms).sum();
 
         let mut stutters = 0u32;
+        for ms in &pacing {
+            self.histogram.add(*ms);
+            if is_stutter(*ms, reference) {
+                stutters += 1;
+            }
+        }
         let mut displayed = Mean::default();
         let mut cpu = Mean::default();
         let mut gpu = Mean::default();
         for f in &main {
-            self.histogram.add(f.frame_ms);
-            if is_stutter(f.frame_ms, reference) {
-                stutters += 1;
-            }
             displayed.add(f.displayed_ms);
             cpu.add(f.cpu_busy_ms);
             gpu.add(f.gpu_time_ms);
@@ -362,20 +378,20 @@ impl SessionFrames {
                 *self.runtimes.entry(r.clone()).or_default() += 1;
             }
         }
-        self.total_frames += times.len() as u64;
-        self.total_ms += sum;
+        self.total_frames += main.len() as u64;
+        self.total_ms += present_sum;
         self.stutters += stutters as u64;
         self.reference_p50 = Some(p50);
 
         self.pending.push(SecondSample {
             t_ms: second * 1000,
             pid,
-            frames: times.len() as u32,
-            fps: 1000.0 * times.len() as f64 / sum,
+            frames: main.len() as u32,
+            fps: 1000.0 * main.len() as f64 / present_sum,
             displayed_fps: displayed.get().map(|ms| 1000.0 / ms),
             frame_p50_ms: p50,
-            frame_p99_ms: percentile_sorted(&times, 0.99),
-            frame_max_ms: *times.last().unwrap_or(&0.0),
+            frame_p99_ms: percentile_sorted(&pacing, 0.99),
+            frame_max_ms: *pacing.last().unwrap_or(&0.0),
             cpu_busy_ms: cpu.get(),
             gpu_time_ms: gpu.get(),
             stutters,
@@ -480,6 +496,43 @@ mod tests {
         s.close_all();
         let t: Vec<i64> = s.take_samples().iter().map(|x| x.t_ms).collect();
         assert_eq!(t, vec![0, 1000]);
+    }
+
+    #[test]
+    fn frame_generation_pairs_use_display_pacing() {
+        // 120 presents/s as 0.8 ms + 15.87 ms pairs, shown evenly every 8.33 ms.
+        let mut s = SessionFrames::new(0);
+        let mut t = 0.0;
+        for second in 0..5 {
+            for i in 0..120 {
+                let present = if i % 2 == 0 { 0.8 } else { 15.87 };
+                let mut f = frame(1, "a", t, present);
+                f.displayed_ms = Some(8.335);
+                s.push(f, 0);
+                t += present;
+            }
+            let _ = second;
+        }
+        s.close_all();
+        let samples = s.take_samples();
+        let summary = s.summary();
+        assert_eq!(summary.stutter_count, 0);
+        assert!(samples.iter().all(|x| (x.frame_p50_ms - 8.335).abs() < 1e-9));
+        assert!((summary.low_1pct_fps.unwrap() - 1000.0 / 8.35).abs() < 0.2);
+        assert!((summary.avg_fps.unwrap() - 120.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn falls_back_to_present_intervals_without_display_data() {
+        let mut s = SessionFrames::new(0);
+        for i in 0..100 {
+            let mut f = frame(1, "a", i as f64 * 10.0, 10.0);
+            f.displayed_ms = None;
+            s.push(f, 0);
+        }
+        s.close_all();
+        assert!((s.take_samples()[0].frame_p50_ms - 10.0).abs() < 1e-9);
+        assert!((s.summary().p99_frame_ms.unwrap() - 10.05).abs() < 0.01);
     }
 
     #[test]

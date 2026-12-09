@@ -52,11 +52,12 @@ pub struct HwSample {
     pub process: ProcessReading,
 }
 
-/// Throttle bits that mean the GPU is held back (idle, app clocks and the
-/// display clock setting are normal states and not shown as throttling).
-const THROTTLE_POWER: u64 = 0x4 | 0x80; // SW power cap, HW power brake
+/// Throttle bits worth a warning. The SW power cap (0x4) is left out: NVIDIA
+/// cards report it almost constantly under full load as part of normal boost
+/// (an RTX 5080 showed it for a whole Resonance session). Idle, app clocks
+/// and display clock settings are normal states too.
 const THROTTLE_THERMAL: u64 = 0x20 | 0x40; // SW / HW thermal slowdown
-const THROTTLE_HW: u64 = 0x8; // HW slowdown
+const THROTTLE_HW: u64 = 0x8 | 0x80; // HW slowdown, HW power brake
 
 /// Plain-language GPU limiter, if any.
 pub fn throttle_label(bits: u64) -> Option<&'static str> {
@@ -64,8 +65,6 @@ pub fn throttle_label(bits: u64) -> Option<&'static str> {
         Some("Thermal limit")
     } else if bits & THROTTLE_HW != 0 {
         Some("Hardware slowdown")
-    } else if bits & THROTTLE_POWER != 0 {
-        Some("Power limit")
     } else {
         None
     }
