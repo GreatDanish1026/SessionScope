@@ -21,14 +21,26 @@ const LIMITS = {
   mixed: { label: "Mixed", color: "var(--color-ink-3)", text: "No single limit: the load moved between CPU and GPU." },
 };
 
-function StatTile({ icon: Icon, color, label, value, unit, detail }) {
+/** "Hardware: Independent Flip" -> ["Independent", "Hardware flip"]: short enough for a tile. */
+function presentModeParts(mode) {
+  if (!mode) return ["—", undefined];
+  const [kind, rest] = mode.includes(": ") ? mode.split(": ") : [undefined, mode];
+  if (rest === "Flip") return [kind ?? "Flip", "Flip through the compositor"];
+  if (rest.endsWith(" Flip")) return [rest.slice(0, -5), kind ? `${kind} flip` : "Flip"];
+  return [rest, kind];
+}
+
+function StatTile({ icon: Icon, color, label, value, unit, detail, text }) {
   return (
     <div className="card flex flex-col gap-2 px-4 py-3.5">
       <div className="flex items-center gap-2 text-xs text-[var(--color-ink-2)]">
         <Icon size={14} color={color} />
         {label}
       </div>
-      <div className="tabular text-2xl font-semibold tracking-tight">
+      <div
+        className={`tabular font-semibold tracking-tight ${text ? "truncate pt-0.5 text-xl leading-8" : "text-2xl"}`}
+        title={text ? value : undefined}
+      >
         {value}
         {unit && <span className="ml-1 text-sm font-normal text-[var(--color-ink-3)]">{unit}</span>}
       </div>
@@ -469,7 +481,7 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
           No frame data for this session{s.captureStatus ? ` (${s.captureStatus})` : ""}. Hardware charts below still apply.
         </section>
       ) : (
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-6">
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-[repeat(5,minmax(0,1fr))_minmax(0,1.45fr)]">
           <StatTile icon={Gauge} color="var(--metric-fps)" label="Average FPS" value={num(s.avgFps)} unit="fps" detail={`${num(s.framesPresented)} frames`} />
           <StatTile icon={TrendingDown} color="var(--metric-frametime)" label="1% low" value={num(s.low1pctFps)} unit="fps" />
           <StatTile icon={TrendingDown} color="var(--metric-frametime)" label="0.1% low" value={num(s.low01pctFps)} unit="fps" />
@@ -491,7 +503,14 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
               detail={`${num(s.framesDisplayed)} displayed`}
             />
           ) : (
-            <StatTile icon={MonitorPlay} color="var(--color-accent)" label="Present mode" value={(s.presentMode ?? "—").replace(/^Hardware: /, "")} detail={s.presentMode?.startsWith("Hardware") ? "Hardware" : undefined} />
+            <StatTile
+              icon={MonitorPlay}
+              color="var(--color-accent)"
+              label="Present mode"
+              text
+              value={presentModeParts(s.presentMode)[0]}
+              detail={presentModeParts(s.presentMode)[1]}
+            />
           )}
         </div>
       )}
