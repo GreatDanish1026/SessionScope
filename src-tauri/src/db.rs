@@ -99,6 +99,20 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE games ADD COLUMN last_seen_at INTEGER;
     CREATE INDEX sessions_started ON sessions(started_at);
     "#,
+    // 3: frame capture (PresentMon)
+    r#"
+    ALTER TABLE samples ADD COLUMN pid INTEGER;
+    ALTER TABLE samples ADD COLUMN frames INTEGER;
+    ALTER TABLE samples ADD COLUMN cpu_busy_ms REAL;
+    ALTER TABLE samples ADD COLUMN gpu_time_ms REAL;
+    ALTER TABLE samples ADD COLUMN stutters INTEGER;
+    ALTER TABLE sessions ADD COLUMN present_runtime TEXT;
+    ALTER TABLE sessions ADD COLUMN avg_cpu_busy_ms REAL;
+    ALTER TABLE sessions ADD COLUMN avg_gpu_time_ms REAL;
+    ALTER TABLE sessions ADD COLUMN capture_status TEXT;
+    ALTER TABLE frame_histograms ADD COLUMN overflow_count INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE frame_histograms ADD COLUMN overflow_sum_ms REAL NOT NULL DEFAULT 0;
+    "#,
 ];
 
 /// Number of migrations this build knows about.

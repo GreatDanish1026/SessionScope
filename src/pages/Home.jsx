@@ -12,6 +12,7 @@ import {
   XCircle,
 } from "lucide-react";
 
+import Sparkline from "../components/Sparkline";
 import StoreBadge from "../components/StoreBadge";
 import { formatClock, formatDuration, formatTime, formatWhen } from "../lib/format";
 
@@ -34,32 +35,84 @@ function NowPlayingCard({ session, now }) {
           "linear-gradient(120deg, var(--color-series-1), var(--color-series-7) 50%, var(--color-series-5))",
       }}
     >
-      <div className="relative flex items-center gap-6 rounded-2xl bg-[var(--color-card)] px-6 py-5">
+      <div className="relative overflow-hidden rounded-2xl bg-[var(--color-card)] px-6 py-5">
         <div
           className="pointer-events-none absolute -right-20 -top-24 h-64 w-64 rounded-full opacity-25 blur-3xl"
           style={{ background: "var(--color-series-1)" }}
         />
-        <div className="grid h-14 w-14 shrink-0 place-items-center rounded-xl bg-[var(--color-raised)]">
-          <Gamepad2 size={28} color="var(--color-accent)" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-[var(--color-ink-2)]">
-            <span
-              className="h-2 w-2 animate-pulse rounded-full"
-              style={{ background: session.confirmed ? "var(--color-good)" : "var(--color-warning)" }}
-            />
-            {state}
+        <div className="relative flex items-center gap-6">
+          <div className="grid h-14 w-14 shrink-0 place-items-center rounded-xl bg-[var(--color-raised)]">
+            <Gamepad2 size={28} color="var(--color-accent)" />
           </div>
-          <div className="mt-1 truncate text-2xl font-semibold tracking-tight">{session.name}</div>
-          <div className="mt-1 truncate text-xs text-[var(--color-ink-3)]">
-            {session.exe} · pid {session.pid} · since {formatTime(session.startedAt)}
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-[var(--color-ink-2)]">
+              <span
+                className="h-2 w-2 animate-pulse rounded-full"
+                style={{ background: session.confirmed ? "var(--color-good)" : "var(--color-warning)" }}
+              />
+              {state}
+            </div>
+            <div className="mt-1 truncate text-2xl font-semibold tracking-tight">{session.name}</div>
+            <div className="mt-1 truncate text-xs text-[var(--color-ink-3)]">
+              {session.exe} · pid {session.pid} · since {formatTime(session.startedAt)}
+            </div>
+          </div>
+          <div className="text-right">
+            <div className="tabular text-4xl font-semibold tracking-tight">{formatClock(now - session.startedAt)}</div>
+            <div className="mt-1 text-xs text-[var(--color-ink-3)]">session time</div>
           </div>
         </div>
-        <div className="text-right">
-          <div className="tabular text-4xl font-semibold tracking-tight">{formatClock(now - session.startedAt)}</div>
-          <div className="mt-1 text-xs text-[var(--color-ink-3)]">session time</div>
+
+        <div className="relative mt-5 grid grid-cols-[auto_1fr] items-end gap-6">
+          <LiveNumbers session={session} />
+          <Sparkline values={session.fpsHistory} />
         </div>
+        <CaptureNote session={session} />
       </div>
+    </div>
+  );
+}
+
+const fmt = (v, digits = 0) => (v == null ? "—" : v.toFixed(digits));
+
+function Metric({ label, value, unit, big, color }) {
+  return (
+    <div>
+      <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-[var(--color-ink-3)]">
+        {color && <span className="h-2 w-2 rounded-full" style={{ background: color }} />}
+        {label}
+      </div>
+      <div className={`tabular font-semibold tracking-tight ${big ? "text-5xl leading-none" : "text-xl"}`}>
+        {value}
+        {unit && <span className="ml-1 text-xs font-normal text-[var(--color-ink-3)]">{unit}</span>}
+      </div>
+    </div>
+  );
+}
+
+function LiveNumbers({ session }) {
+  return (
+    <div className="flex items-end gap-6">
+      <Metric big label="FPS now" color="var(--metric-fps)" value={fmt(session.fps)} />
+      <div className="grid grid-cols-2 gap-x-5 gap-y-2">
+        <Metric label="Average" value={fmt(session.avgFps)} unit="fps" />
+        <Metric label="1% low" value={fmt(session.low1pctFps)} unit="fps" />
+        <Metric label="Frame time p99" value={fmt(session.frameP99Ms, 1)} unit="ms" />
+        <Metric label="Stutters" value={session.stutters ?? 0} />
+      </div>
+    </div>
+  );
+}
+
+function CaptureNote({ session }) {
+  if (session.capture === "capturing") return null;
+  const unavailable = session.capture === "unavailable";
+  return (
+    <div className="relative mt-3 flex items-center gap-2 text-xs text-[var(--color-ink-2)]">
+      <ShieldAlert size={14} color={unavailable ? "var(--color-critical)" : "var(--color-warning)"} />
+      {unavailable
+        ? `Frame capture unavailable${session.captureDetail ? `: ${session.captureDetail}` : ""}`
+        : session.captureDetail ?? "Waiting for frames…"}
     </div>
   );
 }
@@ -115,7 +168,19 @@ function RecentSessions({ sessions }) {
             </div>
           </div>
           <StoreBadge store={s.store} />
-          <div className="w-24 text-right text-sm tabular">
+          <div className="w-28 text-right">
+            {s.avgFps != null ? (
+              <>
+                <div className="tabular text-sm font-medium">
+                  {s.avgFps.toFixed(0)} <span className="text-xs font-normal text-[var(--color-ink-3)]">fps</span>
+                </div>
+                <div className="tabular text-xs text-[var(--color-ink-3)]">1% low {s.low1pctFps?.toFixed(0) ?? "—"}</div>
+              </>
+            ) : (
+              <div className="text-xs text-[var(--color-ink-3)]">{s.endedAt ? "no frame data" : ""}</div>
+            )}
+          </div>
+          <div className="w-20 text-right text-sm tabular">
             {s.endedAt ? formatDuration(s.endedAt - s.startedAt) : "running"}
           </div>
           {s.state === "interrupted" && (

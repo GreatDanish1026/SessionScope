@@ -1,7 +1,8 @@
 //! Background monitor thread: scans the library, watches processes every
-//! 2 seconds, turns tracker events into database sessions, and tells the UI.
+//! second, captures frames with PresentMon while a game runs, turns tracker
+//! events into database sessions, and tells the UI.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,16 +14,25 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use crate::applog::AppLog;
+use crate::capture::Capture;
+use crate::framestats::{SecondSample, SessionFrames};
 use crate::games;
 use crate::library;
 use crate::matcher::Matcher;
+use crate::presentmon;
 use crate::procs;
 use crate::tracker::{Event, Observation, Tracker};
 
-const TICK: Duration = Duration::from_secs(2);
+const TICK: Duration = Duration::from_secs(1);
 const RESCAN_EVERY: Duration = Duration::from_secs(10 * 60);
 const CONFIRM_MS: i64 = 10_000;
 const GRACE_MS: i64 = 10_000;
+/// A second is closed once no more of its frames can arrive.
+const SETTLE_MS: i64 = 1_500;
+/// Seconds of FPS kept for the live sparkline.
+const HISTORY: usize = 120;
+/// Wait before restarting a PresentMon that exited on its own.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +45,17 @@ pub struct LiveSession {
     pub pid: u32,
     pub confirmed: bool,
     pub waiting_to_end: bool,
+    /// capturing | waiting | unavailable
+    pub capture: String,
+    pub capture_detail: Option<String>,
+    pub fps: Option<f64>,
+    pub displayed_fps: Option<f64>,
+    pub frame_p99_ms: Option<f64>,
+    pub avg_fps: Option<f64>,
+    pub low_1pct_fps: Option<f64>,
+    pub stutters: u64,
+    /// Last `HISTORY` seconds of FPS (oldest first; None = no frames that second).
+    pub fps_history: Vec<Option<f32>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -117,6 +138,38 @@ struct ProcInfo {
     game_id: Option<i64>,
 }
 
+/// Frame capture for one running game (exists from first sight, before the
+/// session is confirmed, so the first seconds are not lost).
+struct GameCapture {
+    frames: Arc<Mutex<SessionFrames>>,
+    capture: Option<Capture>,
+    exes: BTreeSet<String>,
+    retry_at: Option<Instant>,
+    detail: Option<String>,
+    last: Option<SecondSample>,
+    history: VecDeque<(i64, f32)>,
+}
+
+impl GameCapture {
+    fn new(started_at: i64) -> Self {
+        GameCapture {
+            frames: Arc::new(Mutex::new(SessionFrames::new(started_at))),
+            capture: None,
+            exes: BTreeSet::new(),
+            retry_at: None,
+            detail: None,
+            last: None,
+            history: VecDeque::new(),
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(capture) = self.capture.take() {
+            capture.stop();
+        }
+    }
+}
+
 impl Worker {
     fn run(self) {
         let mut conn = match crate::db::open(&self.db_path) {
@@ -130,12 +183,20 @@ impl Worker {
         if recovered > 0 {
             self.log.line(format!("Marked {recovered} unfinished session(s) as interrupted"));
         }
+        let presentmon = match presentmon::verified_path(&self.app) {
+            Ok(path) => Some(path),
+            Err(e) => {
+                self.log.line(format!("Frame capture disabled: {e}"));
+                None
+            }
+        };
 
         let own_pid = std::process::id();
         let mut matcher = Matcher::default();
         let mut tracker = Tracker::new(CONFIRM_MS, GRACE_MS);
         let mut cache: HashMap<u32, ProcInfo> = HashMap::new();
         let mut sessions: HashMap<i64, i64> = HashMap::new(); // game id -> session id
+        let mut captures: HashMap<i64, GameCapture> = HashMap::new();
         let mut last_scan = Instant::now();
 
         while !self.stop.load(Ordering::SeqCst) {
@@ -149,50 +210,44 @@ impl Worker {
                 last_scan = Instant::now();
             }
 
-            // Processes: resolve new ones, forget exited ones.
-            let snapshot = procs::snapshot();
-            let alive: HashSet<u32> = snapshot.iter().map(|p| p.pid).collect();
-            cache.retain(|pid, _| alive.contains(pid));
-            let mut observations = Vec::new();
-            for proc in &snapshot {
-                if proc.pid == own_pid || proc.pid <= 4 {
-                    continue;
-                }
-                let stale = cache.get(&proc.pid).is_some_and(|i| i.exe != proc.exe);
-                if stale || !cache.contains_key(&proc.pid) {
-                    let path = procs::image_path(proc.pid);
-                    let game_id = matcher.match_process(&proc.exe, path.as_deref());
-                    cache.insert(
-                        proc.pid,
-                        ProcInfo {
-                            exe: proc.exe.clone(),
-                            path: path.map(|p| p.to_string_lossy().to_string()),
-                            game_id,
-                        },
-                    );
-                }
-                let info = &cache[&proc.pid];
-                if let Some(game_id) = info.game_id {
-                    observations.push(Observation {
-                        game_id,
-                        pid: proc.pid,
-                        exe: proc.exe.clone(),
-                        working_set: procs::working_set(proc.pid).unwrap_or(0),
-                    });
-                }
-            }
-
+            let observations = self.observe(&matcher, &mut cache, own_pid);
             let now = games::now_ms();
             let events = tracker.tick(now, &observations);
             let sessions_changed = !events.is_empty();
             for event in events {
-                self.apply(&conn, &matcher, &cache, &mut sessions, event);
+                self.apply(&conn, &matcher, &cache, &mut sessions, &mut captures, event);
             }
-            self.publish(&matcher, &tracker, &sessions, now, sessions_changed);
+
+            // Captures follow the tracker: start for new games, refresh exe
+            // filters, drop games that never got confirmed.
+            let live = tracker.live(now);
+            let live_ids: HashSet<i64> = live.iter().map(|g| g.game_id).collect();
+            captures.retain(|id, cap| {
+                let keep = live_ids.contains(id);
+                if !keep {
+                    cap.stop();
+                }
+                keep
+            });
+            for game in &live {
+                let cap = captures
+                    .entry(game.game_id)
+                    .or_insert_with(|| GameCapture::new(game.started_at));
+                if let Some(pm) = &presentmon {
+                    let exes: BTreeSet<String> = observations
+                        .iter()
+                        .filter(|o| o.game_id == game.game_id)
+                        .map(|o| o.exe.clone())
+                        .collect();
+                    self.refresh_capture(pm, game.game_id, cap, &exes);
+                }
+                self.drain(&conn, cap, sessions.get(&game.game_id).copied(), now);
+            }
+
+            self.publish(&matcher, &tracker, &sessions, &captures, now, sessions_changed);
 
             let spent = tick_started.elapsed();
             if spent < TICK {
-                // Sleep in short steps so shutdown is quick.
                 let mut left = TICK - spent;
                 while left > Duration::ZERO && !self.stop.load(Ordering::SeqCst) {
                     let step = left.min(Duration::from_millis(200));
@@ -203,9 +258,116 @@ impl Worker {
         }
 
         for event in tracker.finish_all() {
-            self.apply(&conn, &matcher, &cache, &mut sessions, event);
+            self.apply(&conn, &matcher, &cache, &mut sessions, &mut captures, event);
+        }
+        for (_, mut cap) in captures.drain() {
+            cap.stop();
         }
         self.log.line("Monitor stopped");
+    }
+
+    /// Process snapshot -> observations for game processes.
+    fn observe(&self, matcher: &Matcher, cache: &mut HashMap<u32, ProcInfo>, own_pid: u32) -> Vec<Observation> {
+        let snapshot = procs::snapshot();
+        let alive: HashSet<u32> = snapshot.iter().map(|p| p.pid).collect();
+        cache.retain(|pid, _| alive.contains(pid));
+        let mut observations = Vec::new();
+        for proc in &snapshot {
+            if proc.pid == own_pid || proc.pid <= 4 {
+                continue;
+            }
+            let stale = cache.get(&proc.pid).is_some_and(|i| i.exe != proc.exe);
+            if stale || !cache.contains_key(&proc.pid) {
+                let path = procs::image_path(proc.pid);
+                let game_id = matcher.match_process(&proc.exe, path.as_deref());
+                cache.insert(
+                    proc.pid,
+                    ProcInfo {
+                        exe: proc.exe.clone(),
+                        path: path.map(|p| p.to_string_lossy().to_string()),
+                        game_id,
+                    },
+                );
+            }
+            if let Some(game_id) = cache[&proc.pid].game_id {
+                observations.push(Observation {
+                    game_id,
+                    pid: proc.pid,
+                    exe: proc.exe.clone(),
+                    working_set: procs::working_set(proc.pid).unwrap_or(0),
+                });
+            }
+        }
+        observations
+    }
+
+    /// (Re)starts PresentMon when there is none, when the game spawned a new
+    /// exe (launcher -> game), or after PresentMon exited (with back-off).
+    fn refresh_capture(&self, presentmon: &std::path::Path, game_id: i64, cap: &mut GameCapture, exes: &BTreeSet<String>) {
+        if exes.is_empty() {
+            return;
+        }
+        let exited = match cap.capture.as_mut() {
+            Some(c) => !c.is_running(),
+            None => false,
+        };
+        if exited {
+            cap.stop();
+            cap.detail = Some("PresentMon stopped unexpectedly; retrying".into());
+            cap.retry_at = Some(Instant::now() + RETRY_AFTER);
+            self.log.line(format!("  Frame capture for game {game_id} stopped; retrying in 30 s"));
+            return;
+        }
+        let grew = !exes.is_subset(&cap.exes);
+        let waiting = cap.retry_at.is_some_and(|t| Instant::now() < t);
+        if (cap.capture.is_none() && !waiting) || grew {
+            cap.stop();
+            cap.exes.extend(exes.iter().cloned());
+            let names: Vec<String> = cap.exes.iter().cloned().collect();
+            match Capture::start(
+                presentmon,
+                &format!("SessionScope-{game_id}"),
+                &names,
+                cap.frames.clone(),
+                self.log.clone(),
+            ) {
+                Ok(c) => {
+                    cap.capture = Some(c);
+                    cap.retry_at = None;
+                    cap.detail = None;
+                    self.log.line(format!("  Frame capture on: {}", names.join(", ")));
+                }
+                Err(e) => {
+                    cap.detail = Some(e.clone());
+                    cap.retry_at = Some(Instant::now() + RETRY_AFTER);
+                    self.log.line(format!("  Frame capture failed: {e}"));
+                }
+            }
+        }
+    }
+
+    /// Closes finished seconds; saves them once the session exists.
+    fn drain(&self, conn: &Connection, cap: &mut GameCapture, session_id: Option<i64>, now: i64) {
+        let Ok(mut frames) = cap.frames.lock() else { return };
+        frames.close_until(now, SETTLE_MS);
+        let Some(session_id) = session_id else {
+            return; // not confirmed yet: keep samples pending
+        };
+        let samples = frames.take_samples();
+        drop(frames);
+        if samples.is_empty() {
+            return;
+        }
+        for s in &samples {
+            cap.history.push_back((s.t_ms, s.fps as f32));
+        }
+        while cap.history.len() > HISTORY {
+            cap.history.pop_front();
+        }
+        cap.last = samples.last().cloned();
+        if let Err(e) = games::insert_samples(conn, session_id, &samples) {
+            self.log.line(format!("Could not save samples: {e}"));
+        }
     }
 
     fn scan(&self, conn: &mut Connection) -> Option<Matcher> {
@@ -254,6 +416,7 @@ impl Worker {
         matcher: &Matcher,
         cache: &HashMap<u32, ProcInfo>,
         sessions: &mut HashMap<i64, i64>,
+        captures: &mut HashMap<i64, GameCapture>,
         event: Event,
     ) {
         let name = |id: i64| matcher.game_name(id).unwrap_or("unknown game").to_string();
@@ -280,12 +443,41 @@ impl Worker {
                 }
             }
             Event::Ended { game_id, ended_at } => {
-                if let Some(session_id) = sessions.remove(&game_id) {
-                    if let Err(e) = games::end_session(conn, session_id, ended_at) {
-                        self.log.line(format!("Could not end session: {e}"));
+                let Some(session_id) = sessions.remove(&game_id) else { return };
+                let mut status = "no capture".to_string();
+                if let Some(mut cap) = captures.remove(&game_id) {
+                    cap.stop();
+                    if let Ok(mut frames) = cap.frames.lock() {
+                        frames.close_all();
+                        let samples = frames.take_samples();
+                        if let Err(e) = games::insert_samples(conn, session_id, &samples) {
+                            self.log.line(format!("Could not save samples: {e}"));
+                        }
+                        let summary = frames.summary();
+                        if let Err(e) = games::save_frame_summary(conn, session_id, &summary, frames.histogram()) {
+                            self.log.line(format!("Could not save frame summary: {e}"));
+                        }
+                        status = if summary.frames_presented > 0 {
+                            self.log.line(format!(
+                                "  {} frames: avg {:.1} fps, 1% low {:.1}, 0.1% low {:.1}, {} stutter(s), {}",
+                                summary.frames_presented,
+                                summary.avg_fps.unwrap_or(0.0),
+                                summary.low_1pct_fps.unwrap_or(0.0),
+                                summary.low_01pct_fps.unwrap_or(0.0),
+                                summary.stutter_count,
+                                summary.present_mode.as_deref().unwrap_or("unknown present mode")
+                            ));
+                            "captured".into()
+                        } else {
+                            cap.detail.clone().unwrap_or_else(|| "no frames".into())
+                        };
                     }
-                    self.log.line(format!("Game ended: {} session {session_id}", name(game_id)));
                 }
+                games::set_capture_status(conn, session_id, &status);
+                if let Err(e) = games::end_session(conn, session_id, ended_at) {
+                    self.log.line(format!("Could not end session: {e}"));
+                }
+                self.log.line(format!("Game ended: {} session {session_id}", name(game_id)));
             }
         }
     }
@@ -295,21 +487,58 @@ impl Worker {
         matcher: &Matcher,
         tracker: &Tracker,
         sessions: &HashMap<i64, i64>,
+        captures: &HashMap<i64, GameCapture>,
         now: i64,
         sessions_changed: bool,
     ) {
         let live: Vec<LiveSession> = tracker
             .live(now)
             .into_iter()
-            .map(|g| LiveSession {
-                name: matcher.game_name(g.game_id).unwrap_or("unknown game").to_string(),
-                session_id: sessions.get(&g.game_id).copied(),
-                game_id: g.game_id,
-                started_at: g.started_at,
-                exe: g.exe,
-                pid: g.pid,
-                confirmed: g.confirmed,
-                waiting_to_end: g.waiting_to_end,
+            .map(|g| {
+                let cap = captures.get(&g.game_id);
+                let summary = cap.and_then(|c| c.frames.lock().ok().map(|f| (f.summary(), f.last_frame_wall_ms())));
+                let recent_frames = summary
+                    .as_ref()
+                    .and_then(|(_, last)| *last)
+                    .is_some_and(|t| now - t < 3_000);
+                let (capture, detail) = match cap {
+                    Some(c) if c.capture.is_some() && recent_frames => ("capturing".to_string(), None),
+                    Some(c) if c.capture.is_some() => ("waiting".to_string(), Some("No frames yet (menu, loading or minimised)".to_string())),
+                    Some(c) => ("unavailable".to_string(), c.detail.clone()),
+                    None => ("unavailable".to_string(), None),
+                };
+                let last = cap.and_then(|c| c.last.clone()).filter(|_| recent_frames);
+                // Sparkline: one slot per second, None for seconds without frames.
+                let fps_history = cap
+                    .map(|c| {
+                        let end = c.history.back().map(|(t, _)| *t).unwrap_or(0);
+                        let start = end - (HISTORY as i64 - 1) * 1000;
+                        let by_t: HashMap<i64, f32> = c.history.iter().copied().collect();
+                        (0..HISTORY as i64)
+                            .map(|i| by_t.get(&(start + i * 1000)).copied())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let summary = summary.map(|(s, _)| s);
+                LiveSession {
+                    name: matcher.game_name(g.game_id).unwrap_or("unknown game").to_string(),
+                    session_id: sessions.get(&g.game_id).copied(),
+                    game_id: g.game_id,
+                    started_at: g.started_at,
+                    exe: g.exe,
+                    pid: g.pid,
+                    confirmed: g.confirmed,
+                    waiting_to_end: g.waiting_to_end,
+                    capture,
+                    capture_detail: detail,
+                    fps: last.as_ref().map(|s| s.fps),
+                    displayed_fps: last.as_ref().and_then(|s| s.displayed_fps),
+                    frame_p99_ms: last.as_ref().map(|s| s.frame_p99_ms),
+                    avg_fps: summary.as_ref().and_then(|s| s.avg_fps),
+                    low_1pct_fps: summary.as_ref().and_then(|s| s.low_1pct_fps),
+                    stutters: summary.as_ref().map(|s| s.stutter_count).unwrap_or(0),
+                    fps_history,
+                }
             })
             .collect();
         let changed = match self.shared.lock() {

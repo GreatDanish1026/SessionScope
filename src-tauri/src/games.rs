@@ -199,6 +199,106 @@ pub fn end_session(conn: &Connection, session_id: i64, ended_at: i64) -> Result<
     Ok(())
 }
 
+pub fn insert_samples(
+    conn: &Connection,
+    session_id: i64,
+    samples: &[crate::framestats::SecondSample],
+) -> Result<(), String> {
+    if samples.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction().map_err(sql_err("Could not save samples"))?;
+    {
+        // Upsert: Stage 3 fills the hardware columns of the same rows.
+        let mut stmt = tx
+            .prepare_cached(
+                "INSERT INTO samples (session_id, t_ms, pid, frames, fps, displayed_fps,
+                     frame_p50_ms, frame_p99_ms, frame_max_ms, cpu_busy_ms, gpu_time_ms, stutters)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT(session_id, t_ms) DO UPDATE SET
+                     pid = excluded.pid, frames = excluded.frames, fps = excluded.fps,
+                     displayed_fps = excluded.displayed_fps, frame_p50_ms = excluded.frame_p50_ms,
+                     frame_p99_ms = excluded.frame_p99_ms, frame_max_ms = excluded.frame_max_ms,
+                     cpu_busy_ms = excluded.cpu_busy_ms, gpu_time_ms = excluded.gpu_time_ms,
+                     stutters = excluded.stutters",
+            )
+            .map_err(sql_err("Could not save samples"))?;
+        for s in samples {
+            stmt.execute(params![
+                session_id,
+                s.t_ms,
+                s.pid,
+                s.frames,
+                s.fps,
+                s.displayed_fps,
+                s.frame_p50_ms,
+                s.frame_p99_ms,
+                s.frame_max_ms,
+                s.cpu_busy_ms,
+                s.gpu_time_ms,
+                s.stutters
+            ])
+            .map_err(sql_err("Could not save sample"))?;
+        }
+    }
+    tx.commit().map_err(sql_err("Could not save samples"))
+}
+
+pub fn save_frame_summary(
+    conn: &Connection,
+    session_id: i64,
+    summary: &crate::framestats::SessionSummary,
+    histogram: &crate::framestats::Histogram,
+) -> Result<(), String> {
+    conn.execute(
+        "UPDATE sessions SET frames_presented = ?2, frames_displayed = ?3, frames_generated = ?4,
+             avg_fps = ?5, low_1pct_fps = ?6, low_01pct_fps = ?7, p99_frame_ms = ?8,
+             stutter_count = ?9, present_mode = ?10, present_runtime = ?11,
+             avg_cpu_busy_ms = ?12, avg_gpu_time_ms = ?13
+         WHERE id = ?1",
+        params![
+            session_id,
+            summary.frames_presented as i64,
+            summary.frames_displayed as i64,
+            summary.frames_generated as i64,
+            summary.avg_fps,
+            summary.low_1pct_fps,
+            summary.low_01pct_fps,
+            summary.p99_frame_ms,
+            summary.stutter_count as i64,
+            summary.present_mode,
+            summary.present_runtime,
+            summary.avg_cpu_busy_ms,
+            summary.avg_gpu_time_ms
+        ],
+    )
+    .map_err(sql_err("Could not save the session summary"))?;
+    if histogram.total() > 0 {
+        conn.execute(
+            "INSERT INTO frame_histograms (session_id, bucket_ms, counts, overflow_count, overflow_sum_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(session_id) DO UPDATE SET counts = excluded.counts,
+                 overflow_count = excluded.overflow_count, overflow_sum_ms = excluded.overflow_sum_ms",
+            params![
+                session_id,
+                crate::framestats::BUCKET_MS,
+                histogram.counts_blob(),
+                histogram.overflow_count as i64,
+                histogram.overflow_sum_ms
+            ],
+        )
+        .map_err(sql_err("Could not save the frame-time histogram"))?;
+    }
+    Ok(())
+}
+
+pub fn set_capture_status(conn: &Connection, session_id: i64, status: &str) {
+    let _ = conn.execute(
+        "UPDATE sessions SET capture_status = ?2 WHERE id = ?1",
+        params![session_id, status],
+    );
+}
+
 /// Sessions left 'active' by a crash or power loss: end them at their last
 /// sample (or start) and mark them interrupted. Returns how many were fixed.
 pub fn recover_interrupted(conn: &Connection) -> usize {
@@ -270,12 +370,17 @@ pub struct SessionRow {
     pub ended_at: Option<i64>,
     pub state: String,
     pub exe_name: Option<String>,
+    pub avg_fps: Option<f64>,
+    pub low_1pct_fps: Option<f64>,
+    pub stutter_count: Option<i64>,
+    pub capture_status: Option<String>,
 }
 
 pub fn recent_sessions(conn: &Connection, limit: i64) -> Result<Vec<SessionRow>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT s.id, s.game_id, g.name, g.store, s.started_at, s.ended_at, s.state, s.exe_name
+            "SELECT s.id, s.game_id, g.name, g.store, s.started_at, s.ended_at, s.state, s.exe_name,
+                    s.avg_fps, s.low_1pct_fps, s.stutter_count, s.capture_status
              FROM sessions s JOIN games g ON g.id = s.game_id
              ORDER BY s.started_at DESC LIMIT ?1",
         )
@@ -291,6 +396,10 @@ pub fn recent_sessions(conn: &Connection, limit: i64) -> Result<Vec<SessionRow>,
                 ended_at: r.get(5)?,
                 state: r.get(6)?,
                 exe_name: r.get(7)?,
+                avg_fps: r.get(8)?,
+                low_1pct_fps: r.get(9)?,
+                stutter_count: r.get(10)?,
+                capture_status: r.get(11)?,
             })
         })
         .map_err(sql_err("Could not list sessions"))?;

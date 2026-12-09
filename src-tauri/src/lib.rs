@@ -1,5 +1,7 @@
 mod applog;
+mod capture;
 mod db;
+mod framestats;
 mod games;
 mod library;
 mod matcher;

@@ -1,0 +1,525 @@
+//! Frame statistics from PresentMon 2.x CSV rows (pure: no I/O).
+//!
+//! Rows are grouped into wall-clock seconds relative to the session start.
+//! When a second closes, only frames from that second's busiest swap chain
+//! count (a launcher window, splash screen or second swap chain never mixes
+//! into the game's numbers). Closed seconds become `SecondSample`s and feed a
+//! whole-session frame-time histogram (0.1 ms buckets up to 250 ms), which
+//! gives exact-enough 1% / 0.1% lows without keeping every frame.
+
+use std::collections::HashMap;
+
+use serde::Serialize;
+
+pub const BUCKET_MS: f64 = 0.1;
+pub const BUCKETS: usize = 2500; // 0 .. 250 ms; slower frames go to the overflow total
+
+/// Column positions in PresentMon's header.
+#[derive(Debug, Clone)]
+pub struct Columns {
+    pid: usize,
+    swap_chain: usize,
+    runtime: Option<usize>,
+    present_mode: Option<usize>,
+    frame_type: Option<usize>,
+    time_ms: usize,
+    between_presents: usize,
+    between_display: Option<usize>,
+    cpu_busy: Option<usize>,
+    gpu_time: Option<usize>,
+}
+
+impl Columns {
+    pub fn from_header(line: &str) -> Option<Columns> {
+        let names: Vec<&str> = line.trim().split(',').collect();
+        let find = |name: &str| names.iter().position(|n| *n == name);
+        Some(Columns {
+            pid: find("ProcessID")?,
+            swap_chain: find("SwapChainAddress")?,
+            runtime: find("PresentRuntime"),
+            present_mode: find("PresentMode"),
+            frame_type: find("FrameType"),
+            time_ms: find("TimeInMs")?,
+            between_presents: find("MsBetweenPresents")?,
+            between_display: find("MsBetweenDisplayChange"),
+            cpu_busy: find("MsCPUBusy"),
+            gpu_time: find("MsGPUTime"),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame {
+    pub pid: u32,
+    pub swap_chain: String,
+    pub time_ms: f64,
+    pub frame_ms: f64,
+    /// None when the frame was never displayed (dropped).
+    pub displayed_ms: Option<f64>,
+    pub cpu_busy_ms: Option<f64>,
+    pub gpu_time_ms: Option<f64>,
+    pub runtime: Option<String>,
+    pub present_mode: Option<String>,
+    /// True for frames the driver or a frame generator inserted.
+    pub generated: bool,
+}
+
+fn number(fields: &[&str], index: Option<usize>) -> Option<f64> {
+    let v: f64 = fields.get(index?)?.trim().parse().ok()?;
+    v.is_finite().then_some(v)
+}
+
+fn text(fields: &[&str], index: Option<usize>) -> Option<String> {
+    let v = fields.get(index?)?.trim();
+    (!v.is_empty() && v != "NA").then(|| v.to_string())
+}
+
+/// One CSV data row; `None` for headers, warnings and unusable rows.
+/// (PresentMon's fields never contain commas.)
+pub fn parse_row(columns: &Columns, line: &str) -> Option<Frame> {
+    let fields: Vec<&str> = line.trim_end().split(',').collect();
+    let frame_ms = number(&fields, Some(columns.between_presents))?;
+    if frame_ms <= 0.0 || frame_ms > 5000.0 {
+        return None;
+    }
+    let frame_type = text(&fields, columns.frame_type);
+    Some(Frame {
+        pid: fields.get(columns.pid)?.trim().parse().ok()?,
+        swap_chain: fields.get(columns.swap_chain)?.trim().to_string(),
+        time_ms: number(&fields, Some(columns.time_ms))?,
+        frame_ms,
+        displayed_ms: number(&fields, columns.between_display).filter(|v| *v > 0.0),
+        cpu_busy_ms: number(&fields, columns.cpu_busy),
+        gpu_time_ms: number(&fields, columns.gpu_time),
+        runtime: text(&fields, columns.runtime),
+        present_mode: text(&fields, columns.present_mode),
+        generated: frame_type.is_some_and(|t| t != "Application" && t != "NotSet"),
+    })
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SecondSample {
+    /// Offset from session start, whole seconds in ms.
+    pub t_ms: i64,
+    pub pid: u32,
+    pub frames: u32,
+    pub fps: f64,
+    pub displayed_fps: Option<f64>,
+    pub frame_p50_ms: f64,
+    pub frame_p99_ms: f64,
+    pub frame_max_ms: f64,
+    pub cpu_busy_ms: Option<f64>,
+    pub gpu_time_ms: Option<f64>,
+    pub stutters: u32,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSummary {
+    pub frames_presented: u64,
+    pub frames_displayed: u64,
+    pub frames_generated: u64,
+    pub avg_fps: Option<f64>,
+    pub low_1pct_fps: Option<f64>,
+    pub low_01pct_fps: Option<f64>,
+    pub p99_frame_ms: Option<f64>,
+    pub stutter_count: u64,
+    pub present_mode: Option<String>,
+    pub present_runtime: Option<String>,
+    pub avg_cpu_busy_ms: Option<f64>,
+    pub avg_gpu_time_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Histogram {
+    pub counts: Vec<u32>,
+    pub overflow_count: u64,
+    pub overflow_sum_ms: f64,
+}
+
+impl Histogram {
+    fn new() -> Self {
+        Histogram { counts: vec![0; BUCKETS], overflow_count: 0, overflow_sum_ms: 0.0 }
+    }
+
+    fn add(&mut self, frame_ms: f64) {
+        let index = (frame_ms / BUCKET_MS) as usize;
+        if index < BUCKETS {
+            self.counts[index] = self.counts[index].saturating_add(1);
+        } else {
+            self.overflow_count += 1;
+            self.overflow_sum_ms += frame_ms;
+        }
+    }
+
+    pub fn total(&self) -> u64 {
+        self.counts.iter().map(|c| *c as u64).sum::<u64>() + self.overflow_count
+    }
+
+    /// Average of the slowest `fraction` of frames (e.g. 0.01 for the 1% low).
+    pub fn worst_average_ms(&self, fraction: f64) -> Option<f64> {
+        let total = self.total();
+        if total == 0 {
+            return None;
+        }
+        let wanted = ((total as f64 * fraction).ceil() as u64).max(1);
+        let mut taken = 0u64;
+        let mut sum = 0.0;
+        if self.overflow_count > 0 {
+            let take = self.overflow_count.min(wanted);
+            sum += self.overflow_sum_ms / self.overflow_count as f64 * take as f64;
+            taken += take;
+        }
+        for (index, count) in self.counts.iter().enumerate().rev() {
+            if taken >= wanted {
+                break;
+            }
+            let take = (*count as u64).min(wanted - taken);
+            sum += (index as f64 + 0.5) * BUCKET_MS * take as f64;
+            taken += take;
+        }
+        Some(sum / taken as f64)
+    }
+
+    /// Frame time at percentile `p` (0..1), bucket midpoint.
+    pub fn percentile_ms(&self, p: f64) -> Option<f64> {
+        let total = self.total();
+        if total == 0 {
+            return None;
+        }
+        let rank = ((total as f64 * p).ceil() as u64).max(1);
+        let mut seen = 0u64;
+        for (index, count) in self.counts.iter().enumerate() {
+            seen += *count as u64;
+            if seen >= rank {
+                return Some((index as f64 + 0.5) * BUCKET_MS);
+            }
+        }
+        Some(self.overflow_sum_ms / self.overflow_count.max(1) as f64)
+    }
+
+    /// Little-endian u32 per bucket, for the database.
+    pub fn counts_blob(&self) -> Vec<u8> {
+        self.counts.iter().flat_map(|c| c.to_le_bytes()).collect()
+    }
+}
+
+fn percentile_sorted(sorted: &[f64], p: f64) -> f64 {
+    let rank = ((sorted.len() as f64 * p).ceil() as usize).clamp(1, sorted.len());
+    sorted[rank - 1]
+}
+
+fn most_common(map: &HashMap<String, u64>) -> Option<String> {
+    map.iter().max_by_key(|(_, n)| **n).map(|(k, _)| k.clone())
+}
+
+#[derive(Debug, Default)]
+struct Mean {
+    sum: f64,
+    n: u64,
+}
+impl Mean {
+    fn add(&mut self, v: Option<f64>) {
+        if let Some(v) = v {
+            self.sum += v;
+            self.n += 1;
+        }
+    }
+    fn get(&self) -> Option<f64> {
+        (self.n > 0).then(|| self.sum / self.n as f64)
+    }
+}
+
+/// A frame is a stutter when it takes over 2.5x the previous second's median
+/// and at least 10 ms longer (small spikes at high frame rates do not count).
+fn is_stutter(frame_ms: f64, reference_ms: f64) -> bool {
+    frame_ms > reference_ms * 2.5 && frame_ms > reference_ms + 10.0
+}
+
+pub struct SessionFrames {
+    session_start_ms: i64,
+    /// wall-clock ms minus PresentMon's TimeInMs; reset for every capture stream.
+    offset_ms: Option<f64>,
+    open: HashMap<i64, Vec<Frame>>,
+    pending: Vec<SecondSample>,
+    histogram: Histogram,
+    reference_p50: Option<f64>,
+    total_frames: u64,
+    total_ms: f64,
+    displayed: u64,
+    generated: u64,
+    stutters: u64,
+    cpu: Mean,
+    gpu: Mean,
+    modes: HashMap<String, u64>,
+    runtimes: HashMap<String, u64>,
+    last_frame_wall_ms: Option<i64>,
+}
+
+impl SessionFrames {
+    pub fn new(session_start_ms: i64) -> Self {
+        SessionFrames {
+            session_start_ms,
+            offset_ms: None,
+            open: HashMap::new(),
+            pending: Vec::new(),
+            histogram: Histogram::new(),
+            reference_p50: None,
+            total_frames: 0,
+            total_ms: 0.0,
+            displayed: 0,
+            generated: 0,
+            stutters: 0,
+            cpu: Mean::default(),
+            gpu: Mean::default(),
+            modes: HashMap::new(),
+            runtimes: HashMap::new(),
+            last_frame_wall_ms: None,
+        }
+    }
+
+    /// A new PresentMon process starts its own clock.
+    pub fn new_stream(&mut self) {
+        self.offset_ms = None;
+    }
+
+    /// `wall_ms`: when the row arrived. The first row of a stream anchors
+    /// PresentMon's clock to wall time; later rows use their own timestamps.
+    pub fn push(&mut self, frame: Frame, wall_ms: i64) {
+        let offset = *self.offset_ms.get_or_insert(wall_ms as f64 - frame.time_ms);
+        let at = (offset + frame.time_ms) as i64;
+        self.last_frame_wall_ms = Some(wall_ms);
+        if at < self.session_start_ms {
+            return;
+        }
+        let second = (at - self.session_start_ms) / 1000;
+        self.open.entry(second).or_default().push(frame);
+    }
+
+    pub fn last_frame_wall_ms(&self) -> Option<i64> {
+        self.last_frame_wall_ms
+    }
+
+    /// Closes every second that ended more than `settle_ms` before `wall_ms`.
+    pub fn close_until(&mut self, wall_ms: i64, settle_ms: i64) {
+        let limit = (wall_ms - settle_ms - self.session_start_ms) / 1000;
+        let mut ready: Vec<i64> = self.open.keys().copied().filter(|s| *s < limit).collect();
+        ready.sort_unstable();
+        for second in ready {
+            let frames = self.open.remove(&second).unwrap_or_default();
+            self.close_second(second, frames);
+        }
+    }
+
+    /// Closes everything still open (session end).
+    pub fn close_all(&mut self) {
+        self.close_until(i64::MAX / 2, 0);
+    }
+
+    fn close_second(&mut self, second: i64, frames: Vec<Frame>) {
+        // Busiest swap chain of this second.
+        let mut per_chain: HashMap<(u32, &str), u32> = HashMap::new();
+        for f in &frames {
+            *per_chain.entry((f.pid, f.swap_chain.as_str())).or_default() += 1;
+        }
+        let Some(((pid, chain), _)) = per_chain.into_iter().max_by_key(|(_, n)| *n) else {
+            return;
+        };
+        let chain = chain.to_string();
+        let main: Vec<&Frame> = frames.iter().filter(|f| f.pid == pid && f.swap_chain == chain).collect();
+
+        let mut times: Vec<f64> = main.iter().map(|f| f.frame_ms).collect();
+        times.sort_by(f64::total_cmp);
+        let p50 = percentile_sorted(&times, 0.5);
+        let reference = self.reference_p50.unwrap_or(p50);
+        let sum: f64 = times.iter().sum();
+
+        let mut stutters = 0u32;
+        let mut displayed = Mean::default();
+        let mut cpu = Mean::default();
+        let mut gpu = Mean::default();
+        for f in &main {
+            self.histogram.add(f.frame_ms);
+            if is_stutter(f.frame_ms, reference) {
+                stutters += 1;
+            }
+            displayed.add(f.displayed_ms);
+            cpu.add(f.cpu_busy_ms);
+            gpu.add(f.gpu_time_ms);
+            self.cpu.add(f.cpu_busy_ms);
+            self.gpu.add(f.gpu_time_ms);
+            if f.displayed_ms.is_some() {
+                self.displayed += 1;
+            }
+            if f.generated {
+                self.generated += 1;
+            }
+            if let Some(m) = &f.present_mode {
+                *self.modes.entry(m.clone()).or_default() += 1;
+            }
+            if let Some(r) = &f.runtime {
+                *self.runtimes.entry(r.clone()).or_default() += 1;
+            }
+        }
+        self.total_frames += times.len() as u64;
+        self.total_ms += sum;
+        self.stutters += stutters as u64;
+        self.reference_p50 = Some(p50);
+
+        self.pending.push(SecondSample {
+            t_ms: second * 1000,
+            pid,
+            frames: times.len() as u32,
+            fps: 1000.0 * times.len() as f64 / sum,
+            displayed_fps: displayed.get().map(|ms| 1000.0 / ms),
+            frame_p50_ms: p50,
+            frame_p99_ms: percentile_sorted(&times, 0.99),
+            frame_max_ms: *times.last().unwrap_or(&0.0),
+            cpu_busy_ms: cpu.get(),
+            gpu_time_ms: gpu.get(),
+            stutters,
+        });
+    }
+
+    pub fn take_samples(&mut self) -> Vec<SecondSample> {
+        std::mem::take(&mut self.pending)
+    }
+
+    pub fn histogram(&self) -> &Histogram {
+        &self.histogram
+    }
+
+    pub fn summary(&self) -> SessionSummary {
+        let has = self.total_frames > 0;
+        SessionSummary {
+            frames_presented: self.total_frames,
+            frames_displayed: self.displayed,
+            frames_generated: self.generated,
+            avg_fps: has.then(|| 1000.0 * self.total_frames as f64 / self.total_ms),
+            low_1pct_fps: self.histogram.worst_average_ms(0.01).map(|ms| 1000.0 / ms),
+            low_01pct_fps: self.histogram.worst_average_ms(0.001).map(|ms| 1000.0 / ms),
+            p99_frame_ms: self.histogram.percentile_ms(0.99),
+            stutter_count: self.stutters,
+            present_mode: most_common(&self.modes),
+            present_runtime: most_common(&self.runtimes),
+            avg_cpu_busy_ms: self.cpu.get(),
+            avg_gpu_time_ms: self.gpu.get(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEADER: &str = "Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,FrameType,TimeInMs,MsBetweenSimulationStart,MsBetweenPresents,MsBetweenDisplayChange,MsInPresentAPI,MsRenderPresentLatency,MsUntilDisplayed,MsPCLatency,CPUStartTimeInMs,MsBetweenAppStart,MsCPUBusy,MsCPUWait,MsGPULatency,MsGPUTime,MsGPUBusy,MsGPUWait,MsAnimationError,AnimationTime,MsFlipDelay,MsAllInputToPhotonLatency,MsClickToPhotonLatency";
+
+    fn row(pid: u32, chain: &str, time: f64, frame: f64, displayed: &str) -> String {
+        format!(
+            "game.exe,{pid},{chain},DXGI,0,0,1,Hardware: Independent Flip,Application,{time},NA,{frame},{displayed},0.1,0.3,1.8,NA,23.8,{frame},5.0,0.1,0.4,8.0,7.5,0.5,NA,23.8,NA,NA,NA"
+        )
+    }
+
+    fn frame(pid: u32, chain: &str, time: f64, ms: f64) -> Frame {
+        Frame {
+            pid,
+            swap_chain: chain.into(),
+            time_ms: time,
+            frame_ms: ms,
+            displayed_ms: Some(ms),
+            cpu_busy_ms: Some(4.0),
+            gpu_time_ms: Some(8.0),
+            runtime: Some("DXGI".into()),
+            present_mode: Some("Hardware: Independent Flip".into()),
+            generated: false,
+        }
+    }
+
+    #[test]
+    fn parses_presentmon_2_5_rows() {
+        let cols = Columns::from_header(HEADER).unwrap();
+        let f = parse_row(&cols, &row(100, "0xA", 68.4, 16.6, "16.7")).unwrap();
+        assert_eq!(f.pid, 100);
+        assert_eq!(f.frame_ms, 16.6);
+        assert_eq!(f.displayed_ms, Some(16.7));
+        assert_eq!(f.cpu_busy_ms, Some(5.0));
+        assert_eq!(f.gpu_time_ms, Some(8.0));
+        assert!(!f.generated);
+        let dropped = parse_row(&cols, &row(100, "0xA", 70.0, 16.6, "NA")).unwrap();
+        assert_eq!(dropped.displayed_ms, None);
+        assert!(parse_row(&cols, HEADER).is_none());
+        assert!(parse_row(&cols, "warning: something").is_none());
+    }
+
+    #[test]
+    fn seconds_use_only_the_busiest_swap_chain() {
+        let mut s = SessionFrames::new(1_000_000);
+        // 100 fps game frames + a 2 fps launcher window, all in second 0.
+        for i in 0..100 {
+            s.push(frame(1, "0xGAME", i as f64 * 10.0, 10.0), 1_000_000 + i * 10);
+        }
+        s.push(frame(2, "0xLAUNCHER", 100.0, 500.0), 1_000_100);
+        s.push(frame(2, "0xLAUNCHER", 600.0, 500.0), 1_000_600);
+        s.close_until(1_003_000, 1000);
+        let samples = s.take_samples();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].pid, 1);
+        assert_eq!(samples[0].frames, 100);
+        assert!((samples[0].fps - 100.0).abs() < 1e-9);
+        assert_eq!(samples[0].stutters, 0);
+    }
+
+    #[test]
+    fn clock_anchors_on_first_row_and_frames_before_start_are_dropped() {
+        let mut s = SessionFrames::new(10_000);
+        // PresentMon clock 0 arrives at wall 9_500: first frame lands before the session start.
+        s.push(frame(1, "a", 0.0, 10.0), 9_500);
+        s.push(frame(1, "a", 600.0, 10.0), 10_200); // wall 10_100 -> second 0
+        s.push(frame(1, "a", 1_600.0, 10.0), 11_100); // wall 11_100 -> second 1
+        s.close_all();
+        let t: Vec<i64> = s.take_samples().iter().map(|x| x.t_ms).collect();
+        assert_eq!(t, vec![0, 1000]);
+    }
+
+    #[test]
+    fn summary_lows_and_stutters() {
+        let mut s = SessionFrames::new(0);
+        // 10 s at 100 fps; second 5 has ten 60 ms hitches.
+        let mut t = 0.0;
+        for second in 0..10 {
+            let n = if second == 5 { 90 } else { 100 };
+            for i in 0..n {
+                let ms = if second == 5 && i < 10 { 60.0 } else { 10.0 };
+                s.push(frame(1, "a", t, ms), 0);
+                t += ms;
+            }
+            // place frames by their own clock: wall anchor 0 at t=0
+        }
+        s.close_all();
+        let samples = s.take_samples();
+        let summary = s.summary();
+        assert_eq!(summary.frames_presented, 990);
+        assert_eq!(summary.stutter_count, 10);
+        // Worst 1% = 10 frames = the ten 60 ms hitches.
+        assert!((summary.low_1pct_fps.unwrap() - 1000.0 / 60.05).abs() < 0.1);
+        // 980 of 990 frames are 10 ms: the 99th percentile (rank 981) is a hitch.
+        assert!((summary.p99_frame_ms.unwrap() - 60.05).abs() < 0.01);
+        assert!((s.histogram().percentile_ms(0.98).unwrap() - 10.05).abs() < 0.01);
+        assert!(summary.avg_fps.unwrap() < 100.0);
+        assert_eq!(samples.iter().map(|x| x.stutters).sum::<u32>(), 10);
+        assert_eq!(summary.present_runtime.as_deref(), Some("DXGI"));
+    }
+
+    #[test]
+    fn histogram_overflow_counts_slow_frames_exactly() {
+        let mut h = Histogram::new();
+        for _ in 0..99 {
+            h.add(10.0);
+        }
+        h.add(400.0);
+        assert_eq!(h.total(), 100);
+        assert_eq!(h.worst_average_ms(0.01), Some(400.0));
+        assert_eq!(h.counts_blob().len(), BUCKETS * 4);
+    }
+}
