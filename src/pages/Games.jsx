@@ -1,0 +1,234 @@
+import { useMemo, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { Eye, EyeOff, FolderPlus, RefreshCw, Search, X } from "lucide-react";
+
+import StoreBadge, { STORES } from "../components/StoreBadge";
+import { formatDuration, formatWhen } from "../lib/format";
+import { rescanLibrary, setGameIgnored, setLibraryFolders } from "../services/app";
+
+function FilterChip({ active, color, label, count, onClick }) {
+  return (
+    <button
+      onClick={onClick}
+      className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs transition-colors ${
+        active
+          ? "border-[var(--color-axis)] bg-[var(--color-raised)] text-[var(--color-ink)]"
+          : "border-transparent text-[var(--color-ink-2)] hover:bg-[var(--color-raised)]/60"
+      }`}
+    >
+      {color && <span className="h-2 w-2 rounded-full" style={{ background: color }} />}
+      {label}
+      <span className="tabular text-[var(--color-ink-3)]">{count}</span>
+    </button>
+  );
+}
+
+function LibraryFolders({ folders, onChange, onError }) {
+  async function add() {
+    const picked = await open({ directory: true, multiple: false, title: "Folder that contains game folders" });
+    if (!picked) return;
+    try {
+      await setLibraryFolders([...folders, picked]);
+      onChange();
+    } catch (e) {
+      onError(String(e));
+    }
+  }
+  async function remove(folder) {
+    try {
+      await setLibraryFolders(folders.filter((f) => f !== folder));
+      onChange();
+    } catch (e) {
+      onError(String(e));
+    }
+  }
+  return (
+    <section className="card px-5 py-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--color-ink-3)]">Library folders</h2>
+          <p className="mt-1 text-xs text-[var(--color-ink-2)]">
+            For games outside a store: every subfolder becomes a game. Store-registered games in these folders keep their store.
+          </p>
+        </div>
+        <button
+          onClick={add}
+          className="flex items-center gap-2 rounded-lg bg-[var(--color-raised)] px-3 py-2 text-sm hover:bg-[var(--color-axis)]"
+        >
+          <FolderPlus size={16} color="var(--color-accent)" /> Add folder
+        </button>
+      </div>
+      {folders.length > 0 && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {folders.map((f) => (
+            <span key={f} className="flex items-center gap-2 rounded-lg bg-[var(--color-raised)] py-1.5 pl-3 pr-1.5 text-sm">
+              {f}
+              <button
+                onClick={() => remove(f)}
+                className="rounded p-0.5 text-[var(--color-ink-3)] hover:bg-[var(--color-axis)] hover:text-[var(--color-ink)]"
+                title="Remove folder"
+              >
+                <X size={14} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+export default function Games({ games, folders, scanInfo, onChanged }) {
+  const [query, setQuery] = useState("");
+  const [store, setStore] = useState("all");
+  const [showIgnored, setShowIgnored] = useState(false);
+  const [error, setError] = useState(null);
+  const [scanning, setScanning] = useState(false);
+
+  // Counts follow the ignored toggle so the chips match the list.
+  const listed = games.filter((g) => showIgnored || !g.ignored);
+  const counts = useMemo(() => {
+    const c = {};
+    for (const g of listed) c[g.store] = (c[g.store] ?? 0) + 1;
+    return c;
+  }, [listed]);
+
+  const visible = games.filter(
+    (g) =>
+      (store === "all" || g.store === store) &&
+      (showIgnored || !g.ignored) &&
+      g.name.toLowerCase().includes(query.trim().toLowerCase()),
+  );
+
+  async function toggleIgnored(game) {
+    try {
+      await setGameIgnored(game.id, !game.ignored);
+      onChanged();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function rescan() {
+    setScanning(true);
+    await rescanLibrary();
+    setTimeout(() => setScanning(false), 1500);
+  }
+
+  return (
+    <div className="mx-auto flex max-w-5xl flex-col gap-6">
+      <header className="flex items-end justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Games</h1>
+          <p className="mt-1 text-sm text-[var(--color-ink-2)]">
+            {scanInfo
+              ? `${scanInfo.total} installed games found in ${scanInfo.durationMs} ms · scanned ${formatWhen(scanInfo.finishedAt)}`
+              : "Scanning your stores…"}
+          </p>
+        </div>
+        <button
+          onClick={rescan}
+          className="flex items-center gap-2 rounded-lg bg-[var(--color-raised)] px-3 py-2 text-sm hover:bg-[var(--color-axis)]"
+        >
+          <RefreshCw size={16} className={scanning ? "animate-spin" : ""} color="var(--color-accent)" /> Rescan
+        </button>
+      </header>
+
+      {error && (
+        <div className="flex items-center justify-between rounded-lg bg-[var(--color-raised)] px-4 py-2 text-sm">
+          <span>
+            <span style={{ color: "var(--color-critical)" }}>●</span> {error}
+          </span>
+          <button onClick={() => setError(null)} className="text-[var(--color-ink-3)] hover:text-[var(--color-ink)]">
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      <LibraryFolders folders={folders} onChange={onChanged} onError={setError} />
+
+      <section className="card px-5 py-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-1 items-center gap-2 rounded-lg bg-[var(--color-raised)] px-3 py-2">
+            <Search size={16} color="var(--color-ink-3)" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search games"
+              className="w-full bg-transparent text-sm outline-none placeholder:text-[var(--color-ink-3)]"
+            />
+          </div>
+          <button
+            onClick={() => setShowIgnored(!showIgnored)}
+            className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs text-[var(--color-ink-2)] hover:bg-[var(--color-raised)]"
+          >
+            {showIgnored ? <Eye size={14} /> : <EyeOff size={14} />}
+            {showIgnored ? "Hide ignored" : `Show ignored (${games.filter((g) => g.ignored).length})`}
+          </button>
+        </div>
+
+        <div className="mt-3 flex flex-wrap gap-1">
+          <FilterChip active={store === "all"} label="All" count={listed.length} onClick={() => setStore("all")} />
+          {Object.entries(STORES)
+            .filter(([key]) => counts[key])
+            .map(([key, info]) => (
+              <FilterChip
+                key={key}
+                active={store === key}
+                color={info.color}
+                label={info.label}
+                count={counts[key]}
+                onClick={() => setStore(key)}
+              />
+            ))}
+        </div>
+
+        <div className="mt-4">
+          <div className="grid grid-cols-[1fr_7rem_6rem_7rem_8rem_4rem] gap-3 border-b border-[var(--color-hairline)] px-2 pb-2 text-xs text-[var(--color-ink-3)]">
+            <span>Game</span>
+            <span>Store</span>
+            <span className="text-right">Sessions</span>
+            <span className="text-right">Played</span>
+            <span className="text-right">Last played</span>
+            <span />
+          </div>
+          {visible.map((g) => (
+            <div
+              key={g.id}
+              className="group grid grid-cols-[1fr_7rem_6rem_7rem_8rem_4rem] items-center gap-3 rounded-lg border-b border-[var(--color-hairline)] px-2 py-2.5 last:border-b-0 hover:bg-[var(--color-raised)]/40"
+            >
+              <div className={`min-w-0 ${g.ignored ? "opacity-50" : ""}`}>
+                <div className="truncate text-sm font-medium">
+                  {g.name}
+                  {g.ignored && <span className="ml-2 text-xs text-[var(--color-ink-3)]">ignored</span>}
+                  {!g.installed && <span className="ml-2 text-xs text-[var(--color-ink-3)]">uninstalled</span>}
+                </div>
+                <div className="truncate text-xs text-[var(--color-ink-3)]" title={g.installDir}>
+                  {g.installDir}
+                </div>
+              </div>
+              <span>
+                <StoreBadge store={g.store} />
+              </span>
+              <span className="tabular text-right text-sm">{g.sessionCount || "—"}</span>
+              <span className="tabular text-right text-sm">{g.totalMs ? formatDuration(g.totalMs) : "—"}</span>
+              <span className="text-right text-xs text-[var(--color-ink-2)]">{g.lastPlayed ? formatWhen(g.lastPlayed) : "—"}</span>
+              <button
+                onClick={() => toggleIgnored(g)}
+                title={g.ignored ? "Log this game again" : "Never log this game"}
+                className={`rounded-lg px-2.5 py-1 text-xs transition-opacity hover:bg-[var(--color-axis)] ${
+                  g.ignored
+                    ? "bg-[var(--color-raised)] text-[var(--color-ink)]"
+                    : "text-[var(--color-ink-2)] opacity-0 group-hover:opacity-100"
+                }`}
+              >
+                {g.ignored ? "Track" : "Ignore"}
+              </button>
+            </div>
+          ))}
+          {!visible.length && <div className="px-2 py-6 text-sm text-[var(--color-ink-2)]">No games match.</div>}
+        </div>
+      </section>
+    </div>
+  );
+}

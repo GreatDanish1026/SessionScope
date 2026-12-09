@@ -1,6 +1,24 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 /** App, database and PresentMon status from the Rust core. */
-export function getAppStatus() {
-  return invoke("get_app_status");
+export const getAppStatus = () => invoke("get_app_status");
+
+export const getLiveSessions = () => invoke("get_live_sessions");
+export const getScanInfo = () => invoke("get_scan_info");
+export const rescanLibrary = () => invoke("rescan_library");
+
+export const listGames = () => invoke("list_games");
+export const recentSessions = (limit = 20) => invoke("recent_sessions", { limit });
+export const setGameIgnored = (gameId, ignored) => invoke("set_game_ignored", { gameId, ignored });
+
+export const getLibraryFolders = () => invoke("get_library_folders");
+export const setLibraryFolders = (folders) => invoke("set_library_folders", { folders });
+
+/** Subscribe to a backend event; returns an unsubscribe function for useEffect. */
+export function onEvent(name, handler) {
+  const pending = listen(name, (event) => handler(event.payload));
+  return () => {
+    pending.then((unlisten) => unlisten());
+  };
 }

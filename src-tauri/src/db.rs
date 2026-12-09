@@ -93,6 +93,12 @@ const MIGRATIONS: &[&str] = &[
         value  TEXT NOT NULL
     );
     "#,
+    // 2: library state (games stay after uninstall so their history is kept)
+    r#"
+    ALTER TABLE games ADD COLUMN installed INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE games ADD COLUMN last_seen_at INTEGER;
+    CREATE INDEX sessions_started ON sessions(started_at);
+    "#,
 ];
 
 /// Number of migrations this build knows about.

@@ -2,7 +2,15 @@
 
 Automatic game performance tracking for Windows. SessionScope runs in the tray, notices when a game starts, logs the whole session (frame times, CPU, GPU, temperatures, memory) and shows summaries and trends per game.
 
-Status: **Stage 0** — project foundations (app shell, bundled PresentMon with integrity check, session database). See [docs/ANALYSIS.md](docs/ANALYSIS.md) for the design and the stage plan.
+Status: **Stage 1** — installed-game discovery (Steam, Epic, GOG, EA app, Ubisoft Connect, Xbox app, user library folders) and automatic session start/end. Frame and hardware logging come in Stages 2–3. See [docs/ANALYSIS.md](docs/ANALYSIS.md) for the design and the stage plan.
+
+## How detection works
+
+- The library is scanned at start, every 10 minutes and on **Rescan**. Games found by two stores in the same folder are merged (Steam wins over Ubisoft/EA registrations).
+- Every 2 seconds the process list is checked. A process belongs to a game when its exe lives inside the game's install folder; crash reporters, anti-cheat services and installers never count.
+- A session starts once the game has been running for 10 seconds (launcher blips are ignored) and ends 10 seconds after its last process exits, so a game that restarts itself stays one session.
+- Tools sold on Steam that run all the time (Wallpaper Engine, Lossless Scaling, DSX) are ignored by default; any game can be ignored or tracked from the Games page.
+- Activity is written to `sessionscope.log` in the data folder.
 
 ## Build
 
