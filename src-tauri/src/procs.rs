@@ -22,7 +22,7 @@ mod imp {
     };
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
         PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
@@ -78,10 +78,20 @@ mod imp {
         let ok = unsafe { K32GetProcessMemoryInfo(handle.0, &mut counters, counters.cb) };
         (ok != 0).then_some(counters.WorkingSetSize as u64)
     }
+
+    /// Kernel + user CPU time in 100 ns units.
+    pub fn cpu_time(pid: u32) -> Option<u64> {
+        let handle = open(pid)?;
+        let zero = windows_sys::Win32::Foundation::FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        let ok = unsafe { GetProcessTimes(handle.0, &mut created, &mut exited, &mut kernel, &mut user) };
+        let ft = |f: windows_sys::Win32::Foundation::FILETIME| ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64;
+        (ok != 0).then(|| ft(kernel) + ft(user))
+    }
 }
 
 #[cfg(windows)]
-pub use imp::{image_path, snapshot, working_set};
+pub use imp::{cpu_time, image_path, snapshot, working_set};
 
 #[cfg(not(windows))]
 pub fn snapshot() -> Vec<ProcEntry> {
@@ -93,5 +103,9 @@ pub fn image_path(_pid: u32) -> Option<PathBuf> {
 }
 #[cfg(not(windows))]
 pub fn working_set(_pid: u32) -> Option<u64> {
+    None
+}
+#[cfg(not(windows))]
+pub fn cpu_time(_pid: u32) -> Option<u64> {
     None
 }

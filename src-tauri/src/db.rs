@@ -113,6 +113,22 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE frame_histograms ADD COLUMN overflow_count INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE frame_histograms ADD COLUMN overflow_sum_ms REAL NOT NULL DEFAULT 0;
     "#,
+    // 4: hardware telemetry
+    r#"
+    ALTER TABLE samples ADD COLUMN process_cpu_pct REAL;
+    ALTER TABLE samples ADD COLUMN gpu_fan_pct REAL;
+    ALTER TABLE samples ADD COLUMN gpu_throttle INTEGER;
+    ALTER TABLE sessions ADD COLUMN avg_cpu_pct REAL;
+    ALTER TABLE sessions ADD COLUMN avg_cpu_max_core_pct REAL;
+    ALTER TABLE sessions ADD COLUMN avg_process_cpu_pct REAL;
+    ALTER TABLE sessions ADD COLUMN avg_gpu_pct REAL;
+    ALTER TABLE sessions ADD COLUMN avg_gpu_clock_mhz REAL;
+    ALTER TABLE sessions ADD COLUMN max_gpu_temp_c REAL;
+    ALTER TABLE sessions ADD COLUMN avg_gpu_power_w REAL;
+    ALTER TABLE sessions ADD COLUMN max_vram_mb REAL;
+    ALTER TABLE sessions ADD COLUMN max_ram_mb REAL;
+    ALTER TABLE sessions ADD COLUMN max_process_ram_mb REAL;
+    "#,
 ];
 
 /// Number of migrations this build knows about.

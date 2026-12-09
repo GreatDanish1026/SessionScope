@@ -9,6 +9,7 @@ mod monitor;
 mod presentmon;
 mod procs;
 mod system;
+mod telemetry;
 mod tracker;
 
 use std::path::PathBuf;

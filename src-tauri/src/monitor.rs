@@ -21,6 +21,7 @@ use crate::library;
 use crate::matcher::Matcher;
 use crate::presentmon;
 use crate::procs;
+use crate::telemetry::{self, HwSample, ProcessReading, SystemReading, Telemetry};
 use crate::tracker::{Event, Observation, Tracker};
 
 const TICK: Duration = Duration::from_secs(1);
@@ -33,6 +34,10 @@ const SETTLE_MS: i64 = 1_500;
 const HISTORY: usize = 120;
 /// Wait before restarting a PresentMon that exited on its own.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
+/// Samples are written in batches.
+const FLUSH_EVERY: Duration = Duration::from_secs(5);
+/// Running summaries are saved so a crash keeps the session's numbers.
+const SUMMARY_EVERY: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +61,9 @@ pub struct LiveSession {
     pub stutters: u64,
     /// Last `HISTORY` seconds of FPS (oldest first; None = no frames that second).
     pub fps_history: Vec<Option<f32>>,
+    pub system: Option<SystemReading>,
+    pub process: Option<ProcessReading>,
+    pub gpu_limit: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -131,6 +139,13 @@ struct Worker {
     stop: Arc<AtomicBool>,
 }
 
+/// Hardware names stored with every session.
+struct HwInfo {
+    gpu: Option<String>,
+    driver: Option<String>,
+    cpu: Option<String>,
+}
+
 /// What we know about a running process (resolved once per pid).
 struct ProcInfo {
     exe: String,
@@ -148,6 +163,11 @@ struct GameCapture {
     detail: Option<String>,
     last: Option<SecondSample>,
     history: VecDeque<(i64, f32)>,
+    pending_frames: Vec<SecondSample>,
+    pending_hw: Vec<HwSample>,
+    hw: Option<(SystemReading, ProcessReading)>,
+    last_flush: Instant,
+    last_summary: Instant,
 }
 
 impl GameCapture {
@@ -160,6 +180,11 @@ impl GameCapture {
             detail: None,
             last: None,
             history: VecDeque::new(),
+            pending_frames: Vec::new(),
+            pending_hw: Vec::new(),
+            hw: None,
+            last_flush: Instant::now(),
+            last_summary: Instant::now(),
         }
     }
 
@@ -191,6 +216,14 @@ impl Worker {
             }
         };
 
+        let mut telemetry = Telemetry::new();
+        let hw = HwInfo {
+            gpu: telemetry.gpu_name(),
+            driver: telemetry.gpu_driver(),
+            cpu: telemetry::cpu_name(),
+        };
+        self.log.line(format!("Telemetry: {}; CPU {}", telemetry.gpu_status(), hw.cpu.as_deref().unwrap_or("unknown")));
+
         let own_pid = std::process::id();
         let mut matcher = Matcher::default();
         let mut tracker = Tracker::new(CONFIRM_MS, GRACE_MS);
@@ -215,7 +248,7 @@ impl Worker {
             let events = tracker.tick(now, &observations);
             let sessions_changed = !events.is_empty();
             for event in events {
-                self.apply(&conn, &matcher, &cache, &mut sessions, &mut captures, event);
+                self.apply(&conn, &matcher, &cache, &hw, &mut sessions, &mut captures, event);
             }
 
             // Captures follow the tracker: start for new games, refresh exe
@@ -229,6 +262,9 @@ impl Worker {
                 }
                 keep
             });
+            // Hardware: system-wide once, the game's own process per game.
+            let system = (!live.is_empty()).then(|| telemetry.system());
+            telemetry.retain_processes(&live.iter().map(|g| g.pid).collect::<Vec<_>>());
             for game in &live {
                 let cap = captures
                     .entry(game.game_id)
@@ -240,6 +276,18 @@ impl Worker {
                         .map(|o| o.exe.clone())
                         .collect();
                     self.refresh_capture(pm, game.game_id, cap, &exes);
+                }
+                if let Some(system) = &system {
+                    let process = telemetry.process(game.pid);
+                    // Not after the game closed (grace period before the session ends).
+                    if now >= game.started_at && !game.waiting_to_end {
+                        cap.pending_hw.push(HwSample {
+                            t_ms: (now - game.started_at) / 1000 * 1000,
+                            system: system.clone(),
+                            process: process.clone(),
+                        });
+                    }
+                    cap.hw = Some((system.clone(), process));
                 }
                 self.drain(&conn, cap, sessions.get(&game.game_id).copied(), now);
             }
@@ -258,7 +306,7 @@ impl Worker {
         }
 
         for event in tracker.finish_all() {
-            self.apply(&conn, &matcher, &cache, &mut sessions, &mut captures, event);
+            self.apply(&conn, &matcher, &cache, &hw, &mut sessions, &mut captures, event);
         }
         for (_, mut cap) in captures.drain() {
             cap.stop();
@@ -346,28 +394,62 @@ impl Worker {
         }
     }
 
-    /// Closes finished seconds; saves them once the session exists.
+    /// Closes finished seconds; saves them in batches once the session exists
+    /// (seconds from before the launch was confirmed wait in memory).
     fn drain(&self, conn: &Connection, cap: &mut GameCapture, session_id: Option<i64>, now: i64) {
-        let Ok(mut frames) = cap.frames.lock() else { return };
-        frames.close_until(now, SETTLE_MS);
-        let Some(session_id) = session_id else {
-            return; // not confirmed yet: keep samples pending
+        let samples = match cap.frames.lock() {
+            Ok(mut frames) => {
+                frames.close_until(now, SETTLE_MS);
+                frames.take_samples()
+            }
+            Err(_) => return,
         };
-        let samples = frames.take_samples();
-        drop(frames);
-        if samples.is_empty() {
-            return;
-        }
         for s in &samples {
             cap.history.push_back((s.t_ms, s.fps as f32));
         }
         while cap.history.len() > HISTORY {
             cap.history.pop_front();
         }
-        cap.last = samples.last().cloned();
-        if let Err(e) = games::insert_samples(conn, session_id, &samples) {
+        if let Some(last) = samples.last() {
+            cap.last = Some(last.clone());
+        }
+        cap.pending_frames.extend(samples);
+        if let Some(session_id) = session_id {
+            if cap.last_flush.elapsed() >= FLUSH_EVERY {
+                self.flush(conn, cap, session_id);
+            }
+            if cap.last_summary.elapsed() >= SUMMARY_EVERY {
+                cap.last_summary = Instant::now();
+                self.save_summaries(conn, cap, session_id);
+            }
+        }
+    }
+
+    fn flush(&self, conn: &Connection, cap: &mut GameCapture, session_id: i64) {
+        cap.last_flush = Instant::now();
+        if let Err(e) = games::insert_samples(conn, session_id, &cap.pending_frames) {
             self.log.line(format!("Could not save samples: {e}"));
         }
+        if let Err(e) = games::insert_hw_samples(conn, session_id, &cap.pending_hw) {
+            self.log.line(format!("Could not save telemetry: {e}"));
+        }
+        cap.pending_frames.clear();
+        cap.pending_hw.clear();
+    }
+
+    /// Frame and hardware summaries from everything so far.
+    fn save_summaries(&self, conn: &Connection, cap: &GameCapture, session_id: i64) -> Option<crate::framestats::SessionSummary> {
+        let summary = cap.frames.lock().ok().map(|frames| {
+            let summary = frames.summary();
+            if let Err(e) = games::save_frame_summary(conn, session_id, &summary, frames.histogram()) {
+                self.log.line(format!("Could not save frame summary: {e}"));
+            }
+            summary
+        });
+        if let Err(e) = games::save_hw_summary(conn, session_id) {
+            self.log.line(format!("Could not save hardware summary: {e}"));
+        }
+        summary
     }
 
     fn scan(&self, conn: &mut Connection) -> Option<Matcher> {
@@ -415,6 +497,7 @@ impl Worker {
         conn: &Connection,
         matcher: &Matcher,
         cache: &HashMap<u32, ProcInfo>,
+        hw: &HwInfo,
         sessions: &mut HashMap<i64, i64>,
         captures: &mut HashMap<i64, GameCapture>,
         event: Event,
@@ -426,6 +509,7 @@ impl Worker {
                 match games::start_session(conn, game_id, started_at, &exe, pid) {
                     Ok(session_id) => {
                         sessions.insert(game_id, session_id);
+                        games::set_session_hardware(conn, session_id, hw.gpu.as_deref(), hw.driver.as_deref(), hw.cpu.as_deref());
                         games::remember_executable(conn, game_id, &exe, path_of(pid).as_deref());
                         self.log.line(format!(
                             "Game started: {} ({exe}, pid {pid}) session {session_id}",
@@ -449,14 +533,11 @@ impl Worker {
                     cap.stop();
                     if let Ok(mut frames) = cap.frames.lock() {
                         frames.close_all();
-                        let samples = frames.take_samples();
-                        if let Err(e) = games::insert_samples(conn, session_id, &samples) {
-                            self.log.line(format!("Could not save samples: {e}"));
-                        }
-                        let summary = frames.summary();
-                        if let Err(e) = games::save_frame_summary(conn, session_id, &summary, frames.histogram()) {
-                            self.log.line(format!("Could not save frame summary: {e}"));
-                        }
+                        let rest = frames.take_samples();
+                        cap.pending_frames.extend(rest);
+                    }
+                    self.flush(conn, &mut cap, session_id);
+                    if let Some(summary) = self.save_summaries(conn, &cap, session_id) {
                         status = if summary.frames_presented > 0 {
                             self.log.line(format!(
                                 "  {} frames: avg {:.1} fps, 1% low {:.1}, 0.1% low {:.1}, {} stutter(s), {}",
@@ -538,6 +619,13 @@ impl Worker {
                     low_1pct_fps: summary.as_ref().and_then(|s| s.low_1pct_fps),
                     stutters: summary.as_ref().map(|s| s.stutter_count).unwrap_or(0),
                     fps_history,
+                    system: cap.and_then(|c| c.hw.as_ref()).map(|(s, _)| s.clone()),
+                    process: cap.and_then(|c| c.hw.as_ref()).map(|(_, p)| p.clone()),
+                    gpu_limit: cap
+                        .and_then(|c| c.hw.as_ref())
+                        .and_then(|(s, _)| s.gpu.throttle)
+                        .and_then(telemetry::throttle_label)
+                        .map(str::to_string),
                 }
             })
             .collect();

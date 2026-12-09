@@ -2,7 +2,7 @@
 
 Automatic game performance tracking for Windows. SessionScope runs in the tray, notices when a game starts, logs the whole session (frame times, CPU, GPU, temperatures, memory) and shows summaries and trends per game.
 
-Status: **Stage 2** — installed-game discovery (Steam, Epic, GOG, EA app, Ubisoft Connect, Xbox app, user library folders), automatic session start/end, and frame capture with PresentMon (live FPS, per-second samples, 1% / 0.1% lows, stutters). Hardware telemetry comes in Stage 3. See [docs/ANALYSIS.md](docs/ANALYSIS.md) for the design and the stage plan.
+Status: **Stage 3** — installed-game discovery (Steam, Epic, GOG, EA app, Ubisoft Connect, Xbox app, user library folders), automatic session start/end, and frame capture with PresentMon (live FPS, per-second samples, 1% / 0.1% lows, stutters) and hardware telemetry (GPU via NVML, CPU per core, RAM, the game's own CPU and memory). Tray and autostart come in Stage 4. See [docs/ANALYSIS.md](docs/ANALYSIS.md) for the design and the stage plan.
 
 ## How detection works
 
@@ -12,6 +12,7 @@ Status: **Stage 2** — installed-game discovery (Steam, Epic, GOG, EA app, Ubis
 - Tools sold on Steam that run all the time (Wallpaper Engine, Lossless Scaling, DSX) are ignored by default; any game can be ignored or tracked from the Games page.
 - While a game runs, a bundled PresentMon 2.5.1 records its frames (filtered to the game's exe names, own ETW session per game). It needs admin rights **or** membership in the Windows *Performance Log Users* group.
 - Frames are grouped into seconds; each second keeps only its busiest swap chain, so launcher or overlay windows never mix in. Each session stores per-second samples and a 0.1 ms frame-time histogram, from which the average, 1% and 0.1% lows and the 99th percentile are computed (checked against PresentMon's own CSV: within 0.3%).
+- Hardware is read once a second while a game runs: GPU load, clocks, temperature, power, VRAM, fan and throttle reasons through NVML (NVIDIA driver; other GPUs leave those columns empty), CPU total and busiest core, RAM in use, and the game process's CPU share and working set. Samples are written in batches every 5 s; session summaries are saved every 30 s so a crash keeps them. Collector cost: about 0.1% CPU plus 0.1% for PresentMon.
 - A stutter is a frame over 2.5× the previous second's median and at least 10 ms longer.
 - Activity is written to `sessionscope.log` in the data folder.
 

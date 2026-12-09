@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   CheckCircle2,
   Clock,
   Database,
@@ -67,6 +68,7 @@ function NowPlayingCard({ session, now }) {
           <LiveNumbers session={session} />
           <Sparkline values={session.fpsHistory} />
         </div>
+        <HardwareRow session={session} />
         <CaptureNote session={session} />
       </div>
     </div>
@@ -100,6 +102,88 @@ function LiveNumbers({ session }) {
         <Metric label="Frame time p99" value={fmt(session.frameP99Ms, 1)} unit="ms" />
         <Metric label="Stutters" value={session.stutters ?? 0} />
       </div>
+    </div>
+  );
+}
+
+function HwTile({ label, color, value, unit, detail, meter }) {
+  return (
+    <div className="rounded-xl bg-[var(--color-raised)]/60 px-3.5 py-3">
+      <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-[var(--color-ink-3)]">
+        <span className="h-2 w-2 rounded-full" style={{ background: color }} />
+        {label}
+      </div>
+      <div className="mt-1 tabular text-xl font-semibold tracking-tight">
+        {value}
+        {unit && value !== "—" && <span className="ml-1 text-xs font-normal text-[var(--color-ink-3)]">{unit}</span>}
+      </div>
+      {meter != null && (
+        <div className="mt-2 h-1 overflow-hidden rounded-full bg-[var(--color-grid)]">
+          <div
+            className="h-full rounded-full transition-[width] duration-700"
+            style={{ width: `${Math.min(100, Math.max(0, meter))}%`, background: color }}
+          />
+        </div>
+      )}
+      {[].concat(detail ?? " ").map((line, i) => (
+        <div key={i} className={`${i ? "" : "mt-1.5 "}truncate text-[11px] text-[var(--color-ink-3)] tabular`}>
+          {line}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const gb = (mb) => (mb == null ? "—" : (mb / 1024).toFixed(1));
+
+function HardwareRow({ session }) {
+  const sys = session.system;
+  if (!sys) return null;
+  const gpu = sys.gpu ?? {};
+  const proc = session.process ?? {};
+  return (
+    <div className="relative mt-5">
+      <div className="grid grid-cols-6 gap-3">
+        <HwTile
+          label="GPU"
+          color="var(--metric-gpu)"
+          value={fmt(gpu.pct)}
+          unit="%"
+          meter={gpu.pct}
+          detail={gpu.clockMhz != null ? `${fmt(gpu.clockMhz)} MHz` : null}
+        />
+        <HwTile
+          label="GPU temp"
+          color="var(--metric-temp)"
+          value={fmt(gpu.tempC)}
+          unit="°C"
+          meter={gpu.tempC != null ? (gpu.tempC / 90) * 100 : null}
+          detail={gpu.fanPct != null ? `fan ${fmt(gpu.fanPct)}%` : null}
+        />
+        <HwTile label="GPU power" color="var(--metric-power)" value={fmt(gpu.powerW)} unit="W" />
+        <HwTile label="VRAM" color="var(--metric-vram)" value={gb(gpu.vramUsedMb)} unit="GB" />
+        <HwTile
+          label="CPU"
+          color="var(--metric-cpu)"
+          value={fmt(sys.cpuPct)}
+          unit="%"
+          meter={sys.cpuPct}
+          detail={[`busiest core ${fmt(sys.cpuMaxCorePct)}%`, `game ${fmt(proc.cpuPct)}%`]}
+        />
+        <HwTile
+          label="RAM"
+          color="var(--metric-ram)"
+          value={gb(sys.ramUsedMb)}
+          unit="GB"
+          detail={`game ${gb(proc.ramMb)} GB`}
+        />
+      </div>
+      {session.gpuLimit && (
+        <div className="mt-3 flex items-center gap-2 text-xs text-[var(--color-ink-2)]">
+          <AlertTriangle size={14} color="var(--color-warning)" />
+          GPU clocks held back: {session.gpuLimit}
+        </div>
+      )}
     </div>
   );
 }
