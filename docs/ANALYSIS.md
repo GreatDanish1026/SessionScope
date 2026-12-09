@@ -12,7 +12,7 @@ Date: 2026-12-09 · Target machine: Windows 11, RTX 5080 (driver 621.47)
 | Start with Windows (optional) | Toggle in Settings |
 | Minimize to tray (optional) | Toggle in Settings; closing/minimizing hides to tray, collector keeps running |
 
-Non-goals for v1: in-game overlay (would need injection into the game: anti-cheat risk), Linux, benchmarking automation.
+Non-goals for v1: an injected in-game overlay (hooking each game's Present: anti-cheat risk, conflicts with ReShade / REFramework / Streamline), Linux, benchmarking automation. The overlay is instead a separate click-through window plus optional output to RTSS (Stage 5).
 
 ## 2. What already exists to reuse
 
@@ -149,13 +149,16 @@ NVML (GPU load, clocks, temp, power, VRAM, throttle reasons), PDH (CPU total + p
 **Stage 4 — App shell: tray, autostart, elevation**
 Tray icon with status and menu (Open, Pause tracking, Start with Windows, Quit), close/minimize to tray, start minimized, webview destroyed when hidden, single instance, Scheduled Task autostart with highest privileges, Settings page for these toggles. *Done when:* after a reboot the app is in the tray with no UAC prompt and logs a game you launch.
 
-**Stage 5 — UI: dashboard and per-game stats**
+**Stage 5 — Performance overlay**
+Own overlay window: transparent, always on top, click-through, never takes focus, toggled by a global hotkey; shows live FPS, 1% low, frame time with a mini frame-time graph, GPU load / temperature / power, CPU load, VRAM; corner, size, opacity and which metrics are set in Settings; shown only while a game is logged. Works for borderless and windowed games (most DX12 "fullscreen" is borderless); true exclusive fullscreen is not covered. Optional "Show in RTSS" output: SessionScope's lines written to RTSS's shared-memory OSD (as HWiNFO / Afterburner do), which covers exclusive fullscreen when RTSS runs. Check the overlay's cost with SessionScope's own data: present mode must stay Hardware: Independent Flip (no forced composition, VRR intact) and FPS unchanged with the overlay on vs. off. *Done when:* the overlay shows over a borderless DX12 game and an RTSS-hooked game, toggles by hotkey, and turning it on changes neither present mode nor average FPS beyond noise.
+
+**Stage 6 — UI: dashboard and per-game stats**
 Design system (dark, cards, typography), Home (live "now playing" card, recent sessions, totals), Games grid with cover art, Game page (playtime, trend of avg FPS / 1% low across sessions, best/worst sessions). *Done when:* every tracked game has a page with correct totals.
 
-**Stage 6 — UI: session analysis**
+**Stage 7 — UI: session analysis**
 Session page: frame-time graph (uPlot) with stutter markers, FPS / CPU / GPU / temp charts on one timeline, frame-time histogram, bottleneck verdict, rendered vs. displayed FPS, notes/tags, compare two sessions. *Done when:* a known stutter (e.g. a shader-compile hitch) is visible and marked.
 
-**Stage 7 — Polish and release**
+**Stage 8 — Polish and release**
 Session-end notification, CSV / JSON export, data retention setting, delete session/game, About page with versions, installer (NSIS/MSI) + signed updater, README, 1.0.0 release. *Done when:* a clean install on the machine works end to end.
 
 Later (v1.x / v2): elevated service + unelevated UI split, LibreHardwareMonitor bridge for CPU temps, AMD/Intel GPU telemetry, GameAtlas integration reading the DB.
