@@ -167,4 +167,11 @@ Session page: frame-time graph (uPlot) with stutter markers, FPS / CPU / GPU / t
 **Stage 8 — Polish and release**
 Session-end notification, CSV / JSON export, data retention setting, delete session/game, About page with versions, installer (NSIS/MSI) + signed updater, README, 1.0.0 release. *Done when:* a clean install on the machine works end to end.
 
+*Plan (2026-12-09):* the repo is public, so the updater (tauri-plugin-updater, signed with its own key) reads `latest.json` from GitHub releases; the installer itself ships without Authenticode signing (SmartScreen warns once; noted in the README). Added to the stage:
+1. Loading screens out of lows and stutters: seconds that are loading / menu (very low fps or a frame far over the session's norm with the median just as long) are shaded on the timeline and left out of 1% / 0.1% lows, p99 and stutter counts; existing sessions are recalculated.
+2. First-run setup page: stores found, Performance Log Users step, overlay hotkey, start with Windows.
+3. Empty states for every page with no games or sessions.
+4. The deferred checks (30-minute session, reboot / tray menu, RTSS OSD output) are part of the clean-install check.
+Installer: per-user NSIS (no admin prompt), WebView2 bootstrapper, uninstaller asks whether to keep the database; version 1.0.0 in package.json, Cargo.toml and tauri.conf.json.
+
 Later (v1.x / v2): elevated service + unelevated UI split, LibreHardwareMonitor bridge for CPU temps, AMD/Intel GPU telemetry, GameAtlas integration reading the DB.
