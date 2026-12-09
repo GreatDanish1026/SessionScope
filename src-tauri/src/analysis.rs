@@ -52,6 +52,7 @@ pub struct SessionInfo {
     pub max_vram_mb: Option<f64>,
     pub max_ram_mb: Option<f64>,
     pub max_process_ram_mb: Option<f64>,
+    pub loading_ms: Option<i64>,
     pub notes: Option<String>,
     pub tags: Vec<String>,
 }
@@ -79,6 +80,8 @@ pub struct Samples {
     pub process_ram_mb: Vec<Option<f64>>,
     pub cpu_busy_ms: Vec<Option<f64>>,
     pub gpu_time_ms: Vec<Option<f64>>,
+    /// Loading / not gameplay: shaded on the timeline, left out of the stats.
+    pub loading: Vec<bool>,
     /// Per-second limit class (see `classify`), None while not rendering.
     pub limit: Vec<Option<&'static str>>,
 }
@@ -185,7 +188,7 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
                     s.present_mode, s.present_runtime, s.gpu_name, s.gpu_driver, s.cpu_name, s.capture_status,
                     s.avg_cpu_busy_ms, s.avg_gpu_time_ms, s.avg_cpu_pct, s.avg_cpu_max_core_pct, s.avg_process_cpu_pct,
                     s.avg_gpu_pct, s.avg_gpu_clock_mhz, s.max_gpu_temp_c, s.avg_gpu_power_w,
-                    s.max_vram_mb, s.max_ram_mb, s.max_process_ram_mb, s.notes, s.tags
+                    s.max_vram_mb, s.max_ram_mb, s.max_process_ram_mb, s.notes, s.tags, s.loading_ms
              FROM sessions s JOIN games g ON g.id = s.game_id WHERE s.id = ?1",
             [session_id],
             |r| {
@@ -229,6 +232,7 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
                     max_process_ram_mb: r.get(36)?,
                     notes: r.get(37)?,
                     tags: parse_tags(r.get(38)?),
+                    loading_ms: r.get(39)?,
                 })
             },
         )
@@ -240,7 +244,8 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
             .prepare(
                 "SELECT t_ms, fps, displayed_fps, frame_p50_ms, frame_p99_ms, frame_max_ms, stutters,
                         cpu_pct, cpu_max_core_pct, process_cpu_pct, gpu_pct, gpu_clock_mhz, gpu_temp_c,
-                        gpu_power_w, vram_used_mb, ram_used_mb, process_ram_mb, cpu_busy_ms, gpu_time_ms
+                        gpu_power_w, vram_used_mb, ram_used_mb, process_ram_mb, cpu_busy_ms, gpu_time_ms,
+                        COALESCE(loading, 0)
                  FROM samples WHERE session_id = ?1 ORDER BY t_ms",
             )
             .map_err(sql_err("Could not read samples"))?;
@@ -266,10 +271,14 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
             s.process_ram_mb.push(r.get(16).ok().flatten());
             s.cpu_busy_ms.push(r.get(17).ok().flatten());
             s.gpu_time_ms.push(r.get(18).ok().flatten());
+            s.loading.push(r.get::<_, i64>(19).unwrap_or(0) != 0);
         }
     }
     samples.limit = (0..samples.t.len())
         .map(|i| {
+            if samples.loading[i] {
+                return None;
+            }
             classify(
                 samples.fps[i],
                 samples.frame_p50_ms[i],

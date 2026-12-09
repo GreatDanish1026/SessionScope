@@ -39,7 +39,7 @@ function axis(extra = {}) {
  * series: [{ label, color, values, unit, digits, dash, fill, points, width }]
  * x: seconds array. yRange: [min, max] or undefined for auto (min 0).
  */
-export default function UChart({ x, series, height = 150, syncKey, yRange, unit = "", showXAxis = false }) {
+export default function UChart({ x, series, height = 150, syncKey, yRange, unit = "", showXAxis = false, shade, log = false }) {
   const box = useRef(null);
   const plot = useRef(null);
 
@@ -56,13 +56,57 @@ export default function UChart({ x, series, height = 150, syncKey, yRange, unit 
         drag: { x: true, y: false, setScale: true },
       },
       legend: { live: true },
+      hooks: {
+        // Loading seconds: a quiet band behind the series.
+        drawAxes: [
+          (u) => {
+            if (!shade?.some(Boolean)) return;
+            const { ctx } = u;
+            const { top, height: h } = u.bbox;
+            ctx.save();
+            ctx.fillStyle = cssVar("var(--color-shade)") || "rgba(255,255,255,0.06)";
+            let start = null;
+            const flush = (end) => {
+              const x0 = u.valToPos(x[start] - 0.5, "x", true);
+              const x1 = u.valToPos(x[end] + 0.5, "x", true);
+              ctx.fillRect(x0, top, Math.max(1, x1 - x0), h);
+            };
+            shade.forEach((on, i) => {
+              if (on && start == null) start = i;
+              if (!on && start != null) {
+                flush(i - 1);
+                start = null;
+              }
+            });
+            if (start != null) flush(shade.length - 1);
+            ctx.restore();
+          },
+        ],
+      },
       scales: {
         x: { time: false },
-        y: { range: (u, min, max) => yRange ?? [Math.min(0, min), max > 0 ? max * 1.08 : 1] },
+        y: log
+          ? { distr: 3, log: 10, range: () => yRange }
+          : { range: (u, min, max) => yRange ?? [Math.min(0, min), max > 0 ? max * 1.08 : 1] },
       },
       axes: [
         axis({ show: showXAxis, values: (u, ticks) => ticks.map(formatClock), size: showXAxis ? 28 : 0, grid: { show: false } }),
-        axis({ values: (u, ticks) => ticks.map((t) => (Math.abs(t) >= 1000 ? `${(t / 1000).toFixed(1)}k` : `${+t.toFixed(1)}`)) }),
+        axis({
+          // Log scale: label 1-2-5 steps only, so the axis stays readable.
+          splits: log
+            ? (u, i, min, max) => {
+                const out = [];
+                for (let e = Math.floor(Math.log10(min)); e <= Math.ceil(Math.log10(max)); e++) {
+                  for (const m of [1, 2, 5]) {
+                    const v = m * 10 ** e;
+                    if (v >= min && v <= max) out.push(v);
+                  }
+                }
+                return out;
+              }
+            : undefined,
+          values: (u, ticks) => ticks.map((t) => (t == null ? "" : Math.abs(t) >= 1000 ? `${(t / 1000).toFixed(1)}k` : `${+t.toFixed(1)}`)),
+        }),
       ],
       series: [
         { label: "Time", value: (u, v) => (v == null ? "—" : formatClock(v)) },
@@ -95,7 +139,7 @@ export default function UChart({ x, series, height = 150, syncKey, yRange, unit 
       plot.current?.destroy();
       plot.current = null;
     };
-  }, [x, series, height, syncKey, yRange, unit, showXAxis]);
+  }, [x, series, height, syncKey, yRange, unit, showXAxis, shade, log]);
 
   return <div ref={box} className="uchart w-full" />;
 }

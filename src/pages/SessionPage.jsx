@@ -102,13 +102,17 @@ function Verdict({ verdict }) {
 }
 
 /** Thin strip under the timeline title: each second coloured by its limit. */
-function LimitStrip({ xs, limits }) {
+function LimitStrip({ xs, limits, loading }) {
   const last = xs[xs.length - 1] || 1;
   return (
     <div style={{ marginLeft: AXIS_SIZE, marginRight: 12 }}>
       <svg viewBox={`0 0 ${last + 1} 1`} preserveAspectRatio="none" className="block h-2.5 w-full overflow-hidden rounded-full bg-[var(--color-raised)]">
         {limits.map((l, i) =>
-          l ? <rect key={i} x={xs[i]} y="0" width="1.05" height="1" fill={LIMITS[l].color} /> : null,
+          l ? (
+            <rect key={i} x={xs[i]} y="0" width="1.05" height="1" fill={LIMITS[l].color} />
+          ) : loading[i] ? (
+            <rect key={i} x={xs[i]} y="0" width="1.05" height="1" fill="var(--color-axis)" />
+          ) : null,
         )}
       </svg>
     </div>
@@ -134,9 +138,14 @@ function Timeline({ detail, compare }) {
     const lastOther = compare?.samples.t.length ? Math.round(compare.samples.t[compare.samples.t.length - 1]) : 0;
     const xs = Array.from({ length: Math.max(lastThis, lastOther) + 1 }, (_, i) => i);
     const a = (values) => align(s.t, values, xs);
-    const stutterMarks = a(s.frameMaxMs.map((m, i) => (s.stutters[i] > 0 ? m : null)));
+    const stutterMarks = a(s.frameMaxMs.map((m, i) => (s.stutters[i] > 0 && !s.loading[i] ? m : null)));
+    const loading = a(s.loading).map(Boolean);
     const fg = (detail.session.framesGenerated ?? 0) > 0;
-    const ftTop = Math.min(250, Math.max(20, (quantile(s.frameMaxMs, 0.995) ?? 20) * 1.2));
+    // Log scale from just under the fastest median to just over the worst
+    // frame: even pacing and an 800 ms hitch both stay readable.
+    const medians = s.frameP50Ms.filter((v) => v != null && v > 0);
+    const ftBottom = medians.length ? Math.max(0.5, Math.min(...medians) * 0.7) : 1;
+    const ftTop = Math.max(20, ...s.frameMaxMs.filter((v) => v != null)) * 1.3;
     const fpsSeries = [{ label: compare ? "This session" : "Presented FPS", color: "var(--metric-fps)", values: a(s.fps), unit: "fps" }];
     if (compare) {
       fpsSeries.push({
@@ -151,13 +160,15 @@ function Timeline({ detail, compare }) {
     return {
       xs,
       limits: a(s.limit),
+      loading,
+      loadingSeconds: loading.filter(Boolean).length,
       fps: fpsSeries,
       frametime: [
         { label: "Median frame", color: "var(--metric-frametime)", values: a(s.frameP50Ms), unit: "ms", digits: 1, fill: true },
         { label: "Slowest frame", color: "var(--metric-frametime)", values: a(s.frameMaxMs), unit: "ms", digits: 1, width: 1, dash: [3, 3] },
         { label: "Stutter", color: "var(--color-series-8)", values: stutterMarks, unit: "ms", digits: 1, points: 9 },
       ],
-      ftRange: [0, ftTop],
+      ftRange: [ftBottom, ftTop],
       gpu: [{ label: "GPU load", color: "var(--metric-gpu)", values: a(s.gpuPct), unit: "%", fill: true }],
       cpu: [
         { label: "CPU total", color: "var(--metric-cpu)", values: a(s.cpuPct), unit: "%", fill: true },
@@ -180,34 +191,42 @@ function Timeline({ detail, compare }) {
     <section className="card flex flex-col gap-4 px-6 py-5">
       <div className="flex items-baseline justify-between">
         <h2 className="text-sm font-semibold">Timeline</h2>
-        <span className="text-xs text-[var(--color-ink-3)]">Hover any chart: all of them follow the same second.</span>
+        <span className="text-xs text-[var(--color-ink-3)]">
+          {model.loadingSeconds > 0 && (
+            <>
+              <span className="mr-1.5 inline-block h-2.5 w-3.5 rounded-sm bg-[var(--color-axis)] align-[-1px]" />
+              Loading and menus ({formatDuration(model.loadingSeconds * 1000)}), left out of the stats ·{" "}
+            </>
+          )}
+          Hover any chart: all of them follow the same second.
+        </span>
       </div>
       <div>
         <div className="mb-1.5 text-[11px] uppercase tracking-wider text-[var(--color-ink-3)]" style={{ marginLeft: AXIS_SIZE }}>
           Limit per second
         </div>
-        <LimitStrip xs={model.xs} limits={model.limits} />
+        <LimitStrip xs={model.xs} limits={model.limits} loading={model.loading} />
       </div>
       <ChartBlock title="Frames per second">
-        <UChart x={model.xs} series={model.fps} syncKey="session" />
+        <UChart x={model.xs} series={model.fps} syncKey="session" shade={model.loading} />
       </ChartBlock>
       <ChartBlock
-        title="Frame time"
+        title="Frame time (log scale)"
         note={model.stutterCount ? `${model.stutterCount} second${model.stutterCount === 1 ? "" : "s"} with stutters marked` : "No stutters"}
       >
-        <UChart x={model.xs} series={model.frametime} syncKey="session" yRange={model.ftRange} />
+        <UChart x={model.xs} series={model.frametime} syncKey="session" yRange={model.ftRange} shade={model.loading} log height={170} />
       </ChartBlock>
       <ChartBlock title="GPU load">
-        <UChart x={model.xs} series={model.gpu} syncKey="session" yRange={pct} height={110} />
+        <UChart x={model.xs} series={model.gpu} syncKey="session" yRange={pct} height={110} shade={model.loading} />
       </ChartBlock>
       <ChartBlock title="CPU load">
-        <UChart x={model.xs} series={model.cpu} syncKey="session" yRange={pct} height={110} />
+        <UChart x={model.xs} series={model.cpu} syncKey="session" yRange={pct} height={110} shade={model.loading} />
       </ChartBlock>
       <ChartBlock title="GPU temperature">
-        <UChart x={model.xs} series={model.temp} syncKey="session" height={110} />
+        <UChart x={model.xs} series={model.temp} syncKey="session" height={110} shade={model.loading} />
       </ChartBlock>
       <ChartBlock title="Memory">
-        <UChart x={model.xs} series={model.memory} syncKey="session" height={110} showXAxis />
+        <UChart x={model.xs} series={model.memory} syncKey="session" height={110} showXAxis shade={model.loading} />
       </ChartBlock>
     </section>
   );
@@ -215,8 +234,8 @@ function Timeline({ detail, compare }) {
 
 function WorstMoments({ samples }) {
   const rows = samples.t
-    .map((t, i) => ({ t, max: samples.frameMaxMs[i], stutters: samples.stutters[i], p50: samples.frameP50Ms[i] }))
-    .filter((r) => r.stutters > 0)
+    .map((t, i) => ({ t, max: samples.frameMaxMs[i], stutters: samples.stutters[i], p50: samples.frameP50Ms[i], loading: samples.loading[i] }))
+    .filter((r) => r.stutters > 0 && !r.loading)
     .sort((a, b) => b.max - a.max)
     .slice(0, 8);
   if (!rows.length) return null;
@@ -224,7 +243,7 @@ function WorstMoments({ samples }) {
     <section className="card px-6 py-5">
       <h2 className="mb-1 text-sm font-semibold">Worst stutters</h2>
       <p className="mb-3 text-xs text-[var(--color-ink-3)]">
-        Seconds with a frame over 2.5× the usual frame time and at least 10 ms slower. Loading screens show here too.
+        Seconds with a frame over 2.5× the usual frame time and at least 10 ms slower. Loading screens are left out.
       </p>
       <div className="grid grid-cols-[6rem_1fr_7rem_6rem] gap-x-4 text-sm">
         <span className="pb-2 text-xs text-[var(--color-ink-3)]">At</span>
@@ -449,7 +468,7 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
   const s = detail.session;
   const durationMs = (s.endedAt ?? Date.now()) - s.startedAt;
   const fg = (s.framesGenerated ?? 0) > 0;
-  const hours = durationMs / 3_600_000;
+  const playHours = Math.max(0, durationMs - (s.loadingMs ?? 0)) / 3_600_000;
   const game = { id: s.gameId, name: s.gameName, store: s.store, coverPath: s.coverPath, artVersion: s.artVersion };
 
   return (
@@ -483,7 +502,14 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
       ) : (
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-[repeat(5,minmax(0,1fr))_minmax(0,1.45fr)]">
           <StatTile icon={Gauge} color="var(--metric-fps)" label="Average FPS" value={num(s.avgFps)} unit="fps" detail={`${num(s.framesPresented)} frames`} />
-          <StatTile icon={TrendingDown} color="var(--metric-frametime)" label="1% low" value={num(s.low1pctFps)} unit="fps" />
+          <StatTile
+            icon={TrendingDown}
+            color="var(--metric-frametime)"
+            label="1% low"
+            value={num(s.low1pctFps)}
+            unit="fps"
+            detail={s.loadingMs ? `${formatDuration(s.loadingMs)} loading left out` : undefined}
+          />
           <StatTile icon={TrendingDown} color="var(--metric-frametime)" label="0.1% low" value={num(s.low01pctFps)} unit="fps" />
           <StatTile icon={Timer} color="var(--metric-frametime)" label="99th pct frame" value={num(s.p99FrameMs, 1)} unit="ms" />
           <StatTile
@@ -491,7 +517,7 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
             color="var(--color-series-8)"
             label="Stutters"
             value={num(s.stutterCount)}
-            detail={hours > 0.02 ? `${num((s.stutterCount ?? 0) / hours)} per hour` : undefined}
+            detail={playHours > 0.02 ? `${num((s.stutterCount ?? 0) / playHours)} per hour` : undefined}
           />
           {fg ? (
             <StatTile

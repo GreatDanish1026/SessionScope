@@ -213,14 +213,14 @@ pub fn insert_samples(
         let mut stmt = tx
             .prepare_cached(
                 "INSERT INTO samples (session_id, t_ms, pid, frames, fps, displayed_fps,
-                     frame_p50_ms, frame_p99_ms, frame_max_ms, cpu_busy_ms, gpu_time_ms, stutters)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                     frame_p50_ms, frame_p99_ms, frame_max_ms, cpu_busy_ms, gpu_time_ms, stutters, loading)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT(session_id, t_ms) DO UPDATE SET
                      pid = excluded.pid, frames = excluded.frames, fps = excluded.fps,
                      displayed_fps = excluded.displayed_fps, frame_p50_ms = excluded.frame_p50_ms,
                      frame_p99_ms = excluded.frame_p99_ms, frame_max_ms = excluded.frame_max_ms,
                      cpu_busy_ms = excluded.cpu_busy_ms, gpu_time_ms = excluded.gpu_time_ms,
-                     stutters = excluded.stutters",
+                     stutters = excluded.stutters, loading = excluded.loading",
             )
             .map_err(sql_err("Could not save samples"))?;
         for s in samples {
@@ -236,7 +236,8 @@ pub fn insert_samples(
                 s.frame_max_ms,
                 s.cpu_busy_ms,
                 s.gpu_time_ms,
-                s.stutters
+                s.stutters,
+                s.loading
             ])
             .map_err(sql_err("Could not save sample"))?;
         }
@@ -254,7 +255,7 @@ pub fn save_frame_summary(
         "UPDATE sessions SET frames_presented = ?2, frames_displayed = ?3, frames_generated = ?4,
              avg_fps = ?5, low_1pct_fps = ?6, low_01pct_fps = ?7, p99_frame_ms = ?8,
              stutter_count = ?9, present_mode = ?10, present_runtime = ?11,
-             avg_cpu_busy_ms = ?12, avg_gpu_time_ms = ?13
+             avg_cpu_busy_ms = ?12, avg_gpu_time_ms = ?13, loading_ms = ?14
          WHERE id = ?1",
         params![
             session_id,
@@ -269,7 +270,8 @@ pub fn save_frame_summary(
             summary.present_mode,
             summary.present_runtime,
             summary.avg_cpu_busy_ms,
-            summary.avg_gpu_time_ms
+            summary.avg_gpu_time_ms,
+            summary.loading_seconds as i64 * 1000
         ],
     )
     .map_err(sql_err("Could not save the session summary"))?;
@@ -777,6 +779,7 @@ mod tests {
             cpu_busy_ms: None,
             gpu_time_ms: None,
             stutters: 0,
+            loading: false,
         };
         insert_samples(&conn, sid, &[frame]).unwrap();
         save_hw_summary(&conn, sid).unwrap();

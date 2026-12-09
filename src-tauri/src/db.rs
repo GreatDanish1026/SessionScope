@@ -140,7 +140,95 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE sessions ADD COLUMN tags TEXT;
     "#,
+    // 7: loading screens left out of the summary (older sessions are
+    // re-scored from their samples by `backfill_loading` after this runs)
+    r#"
+    ALTER TABLE samples ADD COLUMN loading INTEGER;
+    ALTER TABLE sessions ADD COLUMN loading_ms INTEGER;
+    "#,
 ];
+
+const LOADING_MIGRATION: i64 = 7;
+
+/// Marks loading seconds in sessions recorded before migration 7 and
+/// re-scores their lows, stutters and average without them. Frames of a
+/// loading second are taken out of the stored histogram as estimates (the
+/// slowest at its max, the rest at its median): the frames themselves were
+/// never kept.
+fn backfill_loading(conn: &Connection) -> rusqlite::Result<()> {
+    use crate::framestats::{loading_flags, Histogram, LOADING_P50_MS};
+    let ids: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT DISTINCT session_id FROM samples WHERE frames IS NOT NULL")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for id in ids {
+        type Row = (i64, i64, f64, f64, f64, i64);
+        let rows: Vec<Row> = {
+            let mut stmt = conn.prepare(
+                "SELECT t_ms, frames, fps, frame_p50_ms, frame_max_ms, COALESCE(stutters, 0) FROM samples
+                 WHERE session_id = ?1 AND frames > 0 AND fps > 0 AND frame_p50_ms IS NOT NULL ORDER BY t_ms",
+            )?;
+            let rows = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let seconds: Vec<i64> = rows.iter().map(|r| r.0 / 1000).collect();
+        let slow: Vec<bool> = rows.iter().map(|r| r.3 >= LOADING_P50_MS).collect();
+        let flags = loading_flags(&seconds, &slow);
+        for (r, loading) in rows.iter().zip(&flags) {
+            conn.execute("UPDATE samples SET loading = ?3 WHERE session_id = ?1 AND t_ms = ?2", rusqlite::params![id, r.0, loading])?;
+        }
+        if flags.iter().all(|l| *l) {
+            continue;
+        }
+        let (mut frames, mut ms, mut stutters, mut loading_s) = (0i64, 0.0f64, 0i64, 0i64);
+        for (r, loading) in rows.iter().zip(&flags) {
+            if *loading {
+                loading_s += 1;
+            } else {
+                frames += r.1;
+                ms += r.1 as f64 * 1000.0 / r.2;
+                stutters += r.5;
+            }
+        }
+        let stored: Option<(Vec<u8>, i64, f64)> = conn
+            .query_row(
+                "SELECT counts, overflow_count, overflow_sum_ms FROM frame_histograms WHERE session_id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok();
+        let (low1, low01, p99) = match stored {
+            Some((blob, count, sum)) => {
+                let mut h = Histogram::from_blob(&blob, count.max(0) as u64, sum);
+                for (r, loading) in rows.iter().zip(&flags) {
+                    if *loading {
+                        h.remove(r.4, 1);
+                        h.remove(r.3, (r.1 - 1).max(0) as u64);
+                    }
+                }
+                conn.execute(
+                    "UPDATE frame_histograms SET counts = ?2, overflow_count = ?3, overflow_sum_ms = ?4 WHERE session_id = ?1",
+                    rusqlite::params![id, h.counts_blob(), h.overflow_count as i64, h.overflow_sum_ms],
+                )?;
+                (
+                    h.worst_average_ms(0.01).map(|v| 1000.0 / v),
+                    h.worst_average_ms(0.001).map(|v| 1000.0 / v),
+                    h.percentile_ms(0.99),
+                )
+            }
+            None => (None, None, None),
+        };
+        conn.execute(
+            "UPDATE sessions SET avg_fps = ?2, stutter_count = ?3, loading_ms = ?4,
+                 low_1pct_fps = COALESCE(?5, low_1pct_fps), low_01pct_fps = COALESCE(?6, low_01pct_fps),
+                 p99_frame_ms = COALESCE(?7, p99_frame_ms)
+             WHERE id = ?1",
+            rusqlite::params![id, 1000.0 * frames as f64 / ms, stutters, loading_s * 1000, low1, low01, p99],
+        )?;
+    }
+    Ok(())
+}
 
 /// Number of migrations this build knows about.
 pub fn latest_version() -> i64 {
@@ -189,6 +277,9 @@ fn migrate(conn: &mut Connection) -> Result<(), String> {
             .map_err(|e| format!("Could not start migration {version}: {e}"))?;
         tx.execute_batch(sql)
             .map_err(|e| format!("Migration {version} failed: {e}"))?;
+        if version == LOADING_MIGRATION {
+            backfill_loading(&tx).map_err(|e| format!("Re-scoring sessions without loading screens failed: {e}"))?;
+        }
         tx.pragma_update(None, "user_version", version)
             .map_err(|e| format!("Could not record migration {version}: {e}"))?;
         tx.commit()

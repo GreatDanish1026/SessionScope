@@ -47,6 +47,7 @@
 
 /* Fixed metric colours used on every chart, so a metric keeps its colour app-wide. */
 :root {
+  --color-shade: rgb(255 255 255 / 0.085);
   --metric-fps: var(--color-series-1);
   --metric-frametime: var(--color-series-2);
   --metric-gpu: var(--color-series-3);

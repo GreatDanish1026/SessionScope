@@ -20,6 +20,26 @@ pub const BUCKETS: usize = 2500; // 0 .. 250 ms; slower frames go to the overflo
 /// Frames kept for the live overlay's frame-time graph.
 pub const RECENT: usize = 600;
 
+/// A second whose median frame takes this long (under 10 fps) is a loading
+/// screen, not gameplay.
+pub const LOADING_P50_MS: f64 = 100.0;
+
+/// Which seconds are loading / not gameplay: slow seconds (median frame
+/// ≥ 100 ms), plus the seconds right next to them, to a gap without frames,
+/// and at the start and end of the session (launch, splash, shutdown); the
+/// first frame after a load is a long one that the player never sees as a
+/// stutter. `seconds` ascending; `slow[i]` = that second's own median rule.
+pub fn loading_flags(seconds: &[i64], slow: &[bool]) -> Vec<bool> {
+    let n = seconds.len();
+    (0..n)
+        .map(|i| {
+            let before = i == 0 || slow[i - 1] || seconds[i - 1] != seconds[i] - 1;
+            let after = i + 1 == n || slow[i + 1] || seconds[i + 1] != seconds[i] + 1;
+            slow[i] || before || after
+        })
+        .collect()
+}
+
 /// Column positions in PresentMon's header.
 #[derive(Debug, Clone)]
 pub struct Columns {
@@ -118,6 +138,8 @@ pub struct SecondSample {
     pub cpu_busy_ms: Option<f64>,
     pub gpu_time_ms: Option<f64>,
     pub stutters: u32,
+    /// Loading / not gameplay (see `loading_flags`): left out of the summary.
+    pub loading: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -131,6 +153,8 @@ pub struct SessionSummary {
     pub low_01pct_fps: Option<f64>,
     pub p99_frame_ms: Option<f64>,
     pub stutter_count: u64,
+    /// Seconds left out of lows, stutters and average as loading.
+    pub loading_seconds: u64,
     pub present_mode: Option<String>,
     pub present_runtime: Option<String>,
     pub avg_cpu_busy_ms: Option<f64>,
@@ -145,11 +169,11 @@ pub struct Histogram {
 }
 
 impl Histogram {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Histogram { counts: vec![0; BUCKETS], overflow_count: 0, overflow_sum_ms: 0.0 }
     }
 
-    fn add(&mut self, frame_ms: f64) {
+    pub fn add(&mut self, frame_ms: f64) {
         let index = (frame_ms / BUCKET_MS) as usize;
         if index < BUCKETS {
             self.counts[index] = self.counts[index].saturating_add(1);
@@ -205,6 +229,28 @@ impl Histogram {
         Some(self.overflow_sum_ms / self.overflow_count.max(1) as f64)
     }
 
+    /// Takes `n` frames out of the bucket holding `frame_ms` (estimates for
+    /// sessions recorded before loading screens were told apart).
+    pub fn remove(&mut self, frame_ms: f64, n: u64) {
+        let index = (frame_ms / BUCKET_MS) as usize;
+        if index < BUCKETS {
+            self.counts[index] = self.counts[index].saturating_sub(n.min(u32::MAX as u64) as u32);
+        } else if self.overflow_count > 0 {
+            let take = n.min(self.overflow_count);
+            self.overflow_sum_ms = (self.overflow_sum_ms - frame_ms * take as f64).max(0.0);
+            self.overflow_count -= take;
+            if self.overflow_count == 0 {
+                self.overflow_sum_ms = 0.0;
+            }
+        }
+    }
+
+    pub fn from_blob(blob: &[u8], overflow_count: u64, overflow_sum_ms: f64) -> Histogram {
+        let mut counts: Vec<u32> = blob.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        counts.resize(BUCKETS, 0);
+        Histogram { counts, overflow_count, overflow_sum_ms }
+    }
+
     /// Little-endian u32 per bucket, for the database.
     pub fn counts_blob(&self) -> Vec<u8> {
         self.counts.iter().flat_map(|c| c.to_le_bytes()).collect()
@@ -249,10 +295,22 @@ pub struct SessionFrames {
     offset_ms: Option<f64>,
     open: HashMap<i64, Vec<Frame>>,
     pending: Vec<SecondSample>,
+    /// Gameplay seconds only (the summary's numbers).
     histogram: Histogram,
+    /// Every second, used when a session has no gameplay seconds at all.
+    all_histogram: Histogram,
     reference_p50: Option<f64>,
     total_frames: u64,
     total_ms: f64,
+    play_frames: u64,
+    play_ms: f64,
+    all_stutters: u64,
+    loading_seconds: u64,
+    /// The newest closed second waits for the next one: whether it is loading
+    /// depends on its neighbours.
+    held: Option<(SecondSample, Vec<f64>, f64)>,
+    /// (second, own median rule) of the last committed second.
+    last_committed: Option<(i64, bool)>,
     displayed: u64,
     generated: u64,
     stutters: u64,
@@ -277,9 +335,16 @@ impl SessionFrames {
             open: HashMap::new(),
             pending: Vec::new(),
             histogram: Histogram::new(),
+            all_histogram: Histogram::new(),
             reference_p50: None,
             total_frames: 0,
             total_ms: 0.0,
+            play_frames: 0,
+            play_ms: 0.0,
+            all_stutters: 0,
+            loading_seconds: 0,
+            held: None,
+            last_committed: None,
             displayed: 0,
             generated: 0,
             stutters: 0,
@@ -370,6 +435,35 @@ impl SessionFrames {
     /// Closes everything still open (session end).
     pub fn close_all(&mut self) {
         self.close_until(i64::MAX / 2, 0);
+        if let Some(held) = self.held.take() {
+            self.commit(held, None);
+        }
+    }
+
+    /// Adds a closed second to the totals once its next neighbour is known
+    /// (`next`: that second and its own median rule; None = session end).
+    fn commit(&mut self, (mut sample, pacing, present_sum): (SecondSample, Vec<f64>, f64), next: Option<(i64, bool)>) {
+        let second = sample.t_ms / 1000;
+        let slow = sample.frame_p50_ms >= LOADING_P50_MS;
+        let before = self.last_committed.is_none_or(|(s, l)| l || s != second - 1);
+        let after = next.is_none_or(|(s, l)| l || s != second + 1);
+        sample.loading = slow || before || after;
+        for ms in &pacing {
+            self.all_histogram.add(*ms);
+        }
+        self.all_stutters += sample.stutters as u64;
+        if sample.loading {
+            self.loading_seconds += 1;
+        } else {
+            for ms in &pacing {
+                self.histogram.add(*ms);
+            }
+            self.stutters += sample.stutters as u64;
+            self.play_frames += sample.frames as u64;
+            self.play_ms += present_sum;
+        }
+        self.last_committed = Some((second, slow));
+        self.pending.push(sample);
     }
 
     fn close_second(&mut self, second: i64, frames: Vec<Frame>) {
@@ -402,13 +496,7 @@ impl SessionFrames {
         let reference = self.reference_p50.unwrap_or(p50);
         let present_sum: f64 = main.iter().map(|f| f.frame_ms).sum();
 
-        let mut stutters = 0u32;
-        for ms in &pacing {
-            self.histogram.add(*ms);
-            if is_stutter(*ms, reference) {
-                stutters += 1;
-            }
-        }
+        let stutters = pacing.iter().filter(|ms| is_stutter(**ms, reference)).count() as u32;
         let mut displayed = Mean::default();
         let mut cpu = Mean::default();
         let mut gpu = Mean::default();
@@ -433,10 +521,9 @@ impl SessionFrames {
         }
         self.total_frames += main.len() as u64;
         self.total_ms += present_sum;
-        self.stutters += stutters as u64;
         self.reference_p50 = Some(p50);
 
-        self.pending.push(SecondSample {
+        let sample = SecondSample {
             t_ms: second * 1000,
             pid,
             frames: main.len() as u32,
@@ -448,28 +535,45 @@ impl SessionFrames {
             cpu_busy_ms: cpu.get(),
             gpu_time_ms: gpu.get(),
             stutters,
-        });
+            loading: false,
+        };
+        if let Some(held) = self.held.take() {
+            self.commit(held, Some((second, p50 >= LOADING_P50_MS)));
+        }
+        self.held = Some((sample, pacing, present_sum));
     }
 
     pub fn take_samples(&mut self) -> Vec<SecondSample> {
         std::mem::take(&mut self.pending)
     }
 
+    /// Gameplay frames; every frame when no second counts as gameplay.
+    fn played(&self) -> bool {
+        self.histogram.total() > 0
+    }
+
     pub fn histogram(&self) -> &Histogram {
-        &self.histogram
+        if self.played() {
+            &self.histogram
+        } else {
+            &self.all_histogram
+        }
     }
 
     pub fn summary(&self) -> SessionSummary {
-        let has = self.total_frames > 0;
+        let played = self.played();
+        let (frames, ms) = if played { (self.play_frames, self.play_ms) } else { (self.total_frames, self.total_ms) };
+        let h = self.histogram();
         SessionSummary {
             frames_presented: self.total_frames,
             frames_displayed: self.displayed,
             frames_generated: self.generated,
-            avg_fps: has.then(|| 1000.0 * self.total_frames as f64 / self.total_ms),
-            low_1pct_fps: self.histogram.worst_average_ms(0.01).map(|ms| 1000.0 / ms),
-            low_01pct_fps: self.histogram.worst_average_ms(0.001).map(|ms| 1000.0 / ms),
-            p99_frame_ms: self.histogram.percentile_ms(0.99),
-            stutter_count: self.stutters,
+            avg_fps: (frames > 0 && ms > 0.0).then(|| 1000.0 * frames as f64 / ms),
+            low_1pct_fps: h.worst_average_ms(0.01).map(|ms| 1000.0 / ms),
+            low_01pct_fps: h.worst_average_ms(0.001).map(|ms| 1000.0 / ms),
+            p99_frame_ms: h.percentile_ms(0.99),
+            stutter_count: if played { self.stutters } else { self.all_stutters },
+            loading_seconds: if played { self.loading_seconds } else { 0 },
             present_mode: most_common(&self.modes),
             present_runtime: most_common(&self.runtimes),
             avg_cpu_busy_ms: self.cpu.get(),
@@ -531,6 +635,8 @@ mod tests {
         s.push(frame(2, "0xLAUNCHER", 100.0, 500.0), 1_000_100);
         s.push(frame(2, "0xLAUNCHER", 600.0, 500.0), 1_000_600);
         s.close_until(1_003_000, 1000);
+        assert!(s.take_samples().is_empty(), "the newest second waits for its neighbour");
+        s.close_all();
         let samples = s.take_samples();
         assert_eq!(samples.len(), 1);
         assert_eq!(samples[0].pid, 1);
@@ -637,6 +743,44 @@ mod tests {
         assert!(summary.avg_fps.unwrap() < 100.0);
         assert_eq!(samples.iter().map(|x| x.stutters).sum::<u32>(), 10);
         assert_eq!(summary.present_runtime.as_deref(), Some("DXGI"));
+    }
+
+    #[test]
+    fn loading_screens_stay_out_of_lows_and_stutters() {
+        let mut s = SessionFrames::new(0);
+        // 3 s at 100 fps, a 2-second loading screen (2 fps), the 800 ms first
+        // frame after it, then 5 s at 100 fps.
+        let mut t = 0.0;
+        let mut add = |s: &mut SessionFrames, ms: f64, n: usize| {
+            for _ in 0..n {
+                s.push(frame(1, "a", t, ms), 0);
+                t += ms;
+            }
+        };
+        add(&mut s, 10.0, 300);
+        add(&mut s, 500.0, 4);
+        add(&mut s, 800.0, 1);
+        add(&mut s, 10.0, 520);
+        s.close_all();
+        let samples = s.take_samples();
+        let loading: Vec<i64> = samples.iter().filter(|x| x.loading).map(|x| x.t_ms / 1000).collect();
+        // Start, the two slow seconds and their neighbours, and the end.
+        assert_eq!(loading, vec![0, 2, 3, 4, 5, 10]);
+        let summary = s.summary();
+        assert_eq!(summary.stutter_count, 0, "the hitch after the load is not a stutter");
+        assert_eq!(summary.loading_seconds, 6);
+        assert!((summary.low_01pct_fps.unwrap() - 100.0).abs() < 0.6, "{:?}", summary.low_01pct_fps);
+        assert!((summary.avg_fps.unwrap() - 100.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn loading_flags_mark_neighbours_and_gaps() {
+        let secs = [0, 1, 2, 3, 4, 6, 7, 8, 9];
+        let slow = [false, false, true, false, false, false, false, false, false];
+        assert_eq!(
+            loading_flags(&secs, &slow),
+            vec![true, true, true, true, true, true, false, false, true]
+        );
     }
 
     #[test]
