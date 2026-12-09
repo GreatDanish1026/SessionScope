@@ -1,0 +1,161 @@
+# SessionScope — Analysis
+
+Date: 2026-12-09 · Target machine: Windows 11, RTX 5080 (driver 621.47)
+
+## 1. What the app must do
+
+| Requirement | Meaning in practice |
+|---|---|
+| Track performance while a game runs | Frame times (FPS, 1% / 0.1% lows, stutter), CPU/GPU load, clocks, temps, VRAM/RAM, power |
+| Detect game launch automatically | While the app is running (window or tray), notice a game process start, begin logging, stop when it exits |
+| Modern GUI with per-game summaries | Library of tracked games → per-game page (sessions, trends) → per-session page (charts) |
+| Start with Windows (optional) | Toggle in Settings |
+| Minimize to tray (optional) | Toggle in Settings; closing/minimizing hides to tray, collector keeps running |
+
+Non-goals for v1: in-game overlay (would need injection into the game: anti-cheat risk), Linux, benchmarking automation.
+
+## 2. What already exists to reuse
+
+- **GameAtlas** (`E:\Game-Manager`, Tauri 2 + React + Tailwind) already has `performance_capture.rs` (2,192 lines): a *manual* 10–120 s capture that runs the bundled `PresentMon-2.5.1-x64.exe` (SHA-256 checked) with `--process_name … --output_file … --timed`, then parses the CSV (`MsBetweenPresents`, `MsCPUBusy`, `MsGPUTime`, `PresentMode`, swap chain) into averages, percentiles and findings, with history per game.
+- GameAtlas also has `windows_performance_diagnostics.rs` (power plan, HAGS, Game Mode, overlays, drivers) and library scanners for Steam / Epic / GOG / Xbox.
+- Nothing else in the GitHub account or on E: does continuous session logging.
+
+The new app differs in one important way: **continuous, automatic, whole-session logging** instead of a timed capture. The CSV parser, percentile math and library scanners can be lifted; the capture loop is new.
+
+## 3. Data sources
+
+### Frame metrics — PresentMon (ETW)
+- Reads the DXGI/D3D9/Vulkan present events from Event Tracing for Windows. **No injection into the game**, so it is safe with EasyAntiCheat / BattlEye and works on every API.
+- Run it as a child process streaming CSV (`--output_stdout`, `--no_console_stats`, one `--process_name` per game exe) and parse line by line, instead of a timed file.
+- Gives per frame: frame time, CPU busy, GPU busy/time, present mode, displayed vs. dropped, and in 2.x the frame type (separates **DLSS / FSR frame-generated frames** from rendered ones — relevant for your own DLSS-G add-ons) and PC latency where Reflex markers exist.
+- **Needs elevation**: ETW sessions require admin or membership in the *Performance Log Users* group. This drives the autostart design (section 6).
+- Alternative: Intel's PresentMon Service + `PresentMonAPI2.dll` (adds GPU telemetry), but it requires installing a system service. CLI bundling is simpler and already proven in GameAtlas.
+
+### Hardware telemetry (sampled 1×/s)
+| Metric | Source | Notes |
+|---|---|---|
+| GPU load, clocks, temp, power, VRAM, throttle reasons | **NVML** (`nvml.dll`, ships with the NVIDIA driver) | Load dynamically; no extra install |
+| GPU load (any vendor fallback) | PDH `\GPU Engine(*)\Utilization Percentage` | Works for AMD/Intel, per process |
+| CPU total + per core, process CPU | PDH `% Processor Utility`, `GetProcessTimes` | Per-core max shows main-thread bound games |
+| RAM, process working set / commit | `GlobalMemoryStatusEx`, `GetProcessMemoryInfo` | |
+| CPU temperature | — | Needs a kernel driver (WinRing0 is flagged by Defender). **Skip for v1**; optional LibreHardwareMonitor bridge later |
+
+### Derived stats
+- Avg FPS, 1% low, 0.1% low, p99 frame time, frame-time variance, **stutter count** (frame > 2.5× rolling median and > 1 frame budget), % time below target refresh.
+- **Bottleneck hint**: GPU busy ≈ frame time → GPU-bound; GPU idle with one core pinned → CPU/main-thread bound; frame time ≈ refresh interval → capped / V-Sync.
+- Rendered vs. displayed FPS when frame generation is on.
+
+## 4. Game detection
+
+1. **Process watch**: poll a ToolHelp snapshot every 2 s (≈0 CPU) or use WMI `Win32_ProcessStartTrace` (event-driven, needs admin — available anyway since the collector is elevated). Start with polling; it is robust and simple.
+2. **Is it a game?** Match the exe path against known install folders:
+   - Steam: `libraryfolders.vdf` → `steamapps\appmanifest_*.acf` (`installdir`, name, appid)
+   - Epic: `C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests\*.item`
+   - GOG: `galaxy-2.0.db` (copy first)
+   - Xbox / Game Pass: `E:\XboxGames`, `XboxGames\*\Content`
+   - User-added folders/exes + per-exe ignore list (launchers, crash reporters, `UnrealCEFSubProcess`, anti-cheat bootstrappers)
+3. **Launcher → real exe**: many games start a stub (`Game.exe` → `Game-Win64-Shipping.exe`, EA/Ubisoft launchers). Watch every process under the install folder and **log the one that actually presents frames** (most presents in the first 10 s).
+4. Fallback heuristic for unknown games: a process that presents full-screen-sized swap chains for > 30 s → prompt "Track this as a game?".
+5. Session ends when the process exits (grace period 10 s to merge restarts, e.g. shader-compile relaunches).
+
+## 5. Storage
+
+SQLite (one file in `%LOCALAPPDATA%\<app>`):
+
+- `games` (id, name, store, appid, install path, exe names, icon)
+- `sessions` (id, game_id, start, end, duration, summary stats, GPU/driver version, resolution, present mode, notes/tags)
+- `samples` — **1 row per second**: fps, frame-time p50/p99/max, CPU %, max-core %, GPU %, clocks, temp, power, VRAM, RAM (~11k rows for a 3-hour session)
+- `frame_histogram` per session: frame times in 0.05 ms buckets → **exact-enough 1% / 0.1% lows for the whole session** without storing every frame
+- Optional: raw per-frame log compressed to a file per session (zstd), off by default, for deep dives.
+
+Write in batches (every 5 s) so a crash loses at most a few seconds; mark unfinished sessions on next start.
+
+## 6. Start with Windows, tray, elevation
+
+Because PresentMon needs elevation, the usual autostart (HKCU `Run` key, which `tauri-plugin-autostart` uses) would trigger a UAC prompt every logon. Options:
+
+| Option | UAC at logon | Notes |
+|---|---|---|
+| **A. Scheduled Task "at logon, run with highest privileges"** (recommended) | None | Created once from Settings (one UAC prompt when you tick the box); removing the tick deletes the task |
+| B. Add user to *Performance Log Users* once, run unelevated | None | Needs sign-out after; some PresentMon fields may need admin anyway |
+| C. Split into an elevated Windows service + unelevated UI | None | Cleanest long-term, more moving parts; consider for v2 |
+
+Tray behaviour: tray icon with status (idle / logging *Game name*), menu: Open, Pause tracking, Start with Windows ✓, Quit. Settings: *Close button minimizes to tray*, *Start minimized*. When hidden, **destroy the webview** so the tray process stays ~20–40 MB; the collector lives in the Rust core and never depends on the window. Optional toast on session end ("Hogwarts Legacy — 2 h 14 m, 118 fps avg, 1% low 84").
+
+## 7. Recommended stack
+
+**Tauri 2 (Rust core) + React + Vite + Tailwind** — the same stack as GameAtlas, so code, build scripts and your familiarity carry over.
+
+- Rust core: process watcher, PresentMon child + CSV stream parser, NVML/PDH sampler, SQLite (`rusqlite`), session aggregator; emits live events to the UI.
+- Plugins: `tray-icon` (core), `tauri-plugin-single-instance`, `tauri-plugin-notification`, `tauri-plugin-updater` (later). Autostart via Task Scheduler (own code, `schtasks` or the COM API), not the autostart plugin.
+- Charts: **uPlot** for frame-time / per-second time series (handles 100k+ points smoothly), Recharts or ECharts for summary bars and trends.
+- UI design: dark, card-based dashboard: Home (now playing live card + recent sessions), Games grid with cover art (Steam `librarycache`), Game page (trend of avg FPS / 1% low per session, playtime, best/worst sessions), Session page (frame-time graph, FPS + CPU/GPU stacked charts, histogram, bottleneck verdict, compare-with-another-session).
+
+Overhead budget: collector < 1 % of one core, PresentMon ≈ 1–2 % of one core while a game runs, no measurable FPS impact.
+
+Alternative considered: C# / .NET 10 (WinUI 3 or WPF). Fine for Windows-only, but it would not share code with GameAtlas and WinUI packaging/tray support is clumsier. Not recommended.
+
+## 8. Risks and open points
+
+- **Elevation** — decided by section 6; everything else depends on it.
+- Games that block ETW present events (very rare) or run in UWP sandboxes: PresentMon still works for Xbox app games in current versions; verify with one Game Pass title.
+- Exclusive full-screen vs. flip model: present mode is logged so stats are interpretable.
+- Frame-generation stats: verify PresentMon 2.5.1's frame-type column against one of your DLSS-G add-ons (e.g. DeadIsland2DLSS).
+- Multiple GPUs / iGPU: pick the adapter the swap chain presents on (PresentMon reports it).
+- Clock/thermal data on non-NVIDIA GPUs is limited to PDH load in v1.
+
+## 9. Proposed milestones
+
+1. **M1 — Collector (headless)**: process watch + game matching (Steam/Epic/GOG/Xbox), PresentMon streaming, NVML/PDH sampling, SQLite sessions. Verified by playing two games and checking the DB.
+2. **M2 — Shell**: Tauri window, tray, close-to-tray, start minimized, Task-Scheduler autostart, single instance.
+3. **M3 — UI**: Home / Games / Game / Session pages, live "now playing" card, charts.
+4. **M4 — Polish**: session compare, stutter markers on the graph, CSV export, notifications, ignore/add-game UI, installer + updater, release.
+
+## 10. Decision: standalone (2026-12-09)
+
+Standalone app with its own repo and tray process. It copies GameAtlas's PresentMon parser and library scanners; GameAtlas can later read the tracker's SQLite file to show stats on its game pages.
+
+## 11. Name candidates
+
+| Name | Feel |
+|---|---|
+| **FrameLedger** | A ledger of every frame you played; clear, unused in your repos |
+| **Framewise** | Short, modern, "wise about frames" |
+| **PlayPulse** | Friendly, consumer-style; the pulse of your sessions |
+| **Frametrace** | Technical; ties to ETW tracing |
+| **SessionScope** | Describes the per-session focus |
+| **Lowpoint** | Named after the stat that matters most (1% lows) |
+| **GameGauge** | Plain and descriptive |
+| **Afterframe** | Looking back after you play |
+
+Pick before Stage 0 (it sets the repo, exe, app id `com.greatdanish.<name>` and data folder).
+
+## 12. Stages
+
+Each stage ends with something you can run and check.
+
+**Stage 0 — Project setup**
+Repo (private GitHub), Tauri 2 + React + Vite + Tailwind scaffold, app id, `build.ps1` (dev / release / -Install), bundled PresentMon 2.5.1 + licence + SHA-256 check, empty SQLite schema with migrations. *Done when:* an empty window opens and the DB file is created.
+
+**Stage 1 — Game library and detection**
+Steam / Epic / GOG / Xbox scanners (from GameAtlas), user-added games and ignore list, 2 s process watcher, launcher → real exe resolution, session start/end with 10 s grace. *Done when:* a log shows "Game started / ended" correctly for 3+ games from different stores, including one with a launcher stub.
+
+**Stage 2 — Frame capture**
+PresentMon child process streaming to stdout, CSV stream parser, per-second aggregates, frame-time histogram, frame-generation and present-mode columns, clean shutdown of the ETW session (no orphaned sessions after a crash). *Done when:* a session's avg FPS and 1% low match PresentMon's own capture of the same run within ~1 %.
+
+**Stage 3 — Hardware telemetry**
+NVML (GPU load, clocks, temp, power, VRAM, throttle reasons), PDH (CPU total + per core, per-process GPU fallback), RAM / process memory, batched SQLite writes, recovery of unfinished sessions. *Done when:* a 30-minute session is stored with all columns filled and the collector stays under 1 % CPU.
+
+**Stage 4 — App shell: tray, autostart, elevation**
+Tray icon with status and menu (Open, Pause tracking, Start with Windows, Quit), close/minimize to tray, start minimized, webview destroyed when hidden, single instance, Scheduled Task autostart with highest privileges, Settings page for these toggles. *Done when:* after a reboot the app is in the tray with no UAC prompt and logs a game you launch.
+
+**Stage 5 — UI: dashboard and per-game stats**
+Design system (dark, cards, typography), Home (live "now playing" card, recent sessions, totals), Games grid with cover art, Game page (playtime, trend of avg FPS / 1% low across sessions, best/worst sessions). *Done when:* every tracked game has a page with correct totals.
+
+**Stage 6 — UI: session analysis**
+Session page: frame-time graph (uPlot) with stutter markers, FPS / CPU / GPU / temp charts on one timeline, frame-time histogram, bottleneck verdict, rendered vs. displayed FPS, notes/tags, compare two sessions. *Done when:* a known stutter (e.g. a shader-compile hitch) is visible and marked.
+
+**Stage 7 — Polish and release**
+Session-end notification, CSV / JSON export, data retention setting, delete session/game, About page with versions, installer (NSIS/MSI) + signed updater, README, 1.0.0 release. *Done when:* a clean install on the machine works end to end.
+
+Later (v1.x / v2): elevated service + unelevated UI split, LibreHardwareMonitor bridge for CPU temps, AMD/Intel GPU telemetry, GameAtlas integration reading the DB.

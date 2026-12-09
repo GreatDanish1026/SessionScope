@@ -1,0 +1,102 @@
+@import "tailwindcss";
+
+/*
+ * SessionScope design tokens: dark, high-contrast surfaces with vivid data colours.
+ *
+ * The series palette is validated (dataviz validate_palette.js, --mode dark,
+ * surface #141922): lightness band, chroma, CVD and normal-vision separation and
+ * 3:1 contrast all pass. Keep the slot ORDER: it is what makes adjacent series
+ * colour-blind safe. Assign slots in order by entity, never by rank.
+ */
+@theme {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+
+  /* Surfaces: page < panel < card < raised */
+  --color-page: #0b0e14;
+  --color-panel: #10141c;
+  --color-card: #141922;
+  --color-raised: #1b2130;
+  --color-hairline: rgb(255 255 255 / 0.08);
+  --color-grid: #262d3b;
+  --color-axis: #3a4354;
+
+  /* Ink */
+  --color-ink: #eef1f6;
+  --color-ink-2: #9aa3b5;
+  --color-ink-3: #6b7487;
+
+  /* Brand accent (= series 1) */
+  --color-accent: #3b9cff;
+
+  /* Categorical data series, fixed order */
+  --color-series-1: #3b9cff; /* blue */
+  --color-series-2: #f86a2b; /* orange */
+  --color-series-3: #12b893; /* aqua */
+  --color-series-4: #cc8a00; /* amber */
+  --color-series-5: #f04f95; /* magenta */
+  --color-series-6: #22b845; /* green */
+  --color-series-7: #9a80fb; /* violet */
+  --color-series-8: #ff5c5c; /* red */
+
+  /* Status: always shown with an icon and a label, never colour alone */
+  --color-good: #0aac23;
+  --color-warning: #fbb315;
+  --color-serious: #f18a59;
+  --color-critical: #dc3c3d;
+}
+
+/* Fixed metric colours used on every chart, so a metric keeps its colour app-wide. */
+:root {
+  --metric-fps: var(--color-series-1);
+  --metric-frametime: var(--color-series-2);
+  --metric-gpu: var(--color-series-3);
+  --metric-cpu: var(--color-series-5);
+  --metric-temp: var(--color-series-8);
+  --metric-vram: var(--color-series-7);
+  --metric-power: var(--color-series-4);
+  --metric-ram: var(--color-series-6);
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-page);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+/* Soft glow behind the content so cards float on the page. */
+.app-backdrop {
+  background:
+    radial-gradient(60rem 30rem at 85% -10%, rgb(59 156 255 / 0.10), transparent 60%),
+    radial-gradient(50rem 30rem at -10% 110%, rgb(240 79 149 / 0.07), transparent 60%),
+    var(--color-page);
+}
+
+.card {
+  background: var(--color-card);
+  border: 1px solid var(--color-hairline);
+  border-radius: 14px;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-raised);
+  border-radius: 5px;
+  border: 2px solid var(--color-page);
+}
