@@ -64,6 +64,8 @@ pub struct LiveSession {
     pub system: Option<SystemReading>,
     pub process: Option<ProcessReading>,
     pub gpu_limit: Option<String>,
+    /// Most common present mode so far (e.g. "Hardware: Independent Flip").
+    pub present_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -80,6 +82,8 @@ pub struct ScanInfo {
 struct Shared {
     live: Vec<LiveSession>,
     scan: Option<ScanInfo>,
+    /// The game the overlay follows (first logged game) and its frames.
+    focus: Option<(i64, Arc<Mutex<SessionFrames>>)>,
 }
 
 pub struct Monitor {
@@ -114,6 +118,14 @@ impl Monitor {
 
     pub fn live(&self) -> Vec<LiveSession> {
         self.shared.lock().map(|s| s.live.clone()).unwrap_or_default()
+    }
+
+    /// The logged game the overlay follows, with its live frame feed.
+    pub fn focus(&self) -> Option<(LiveSession, Arc<Mutex<SessionFrames>>)> {
+        let shared = self.shared.lock().ok()?;
+        let (id, frames) = shared.focus.as_ref()?;
+        let live = shared.live.iter().find(|g| g.game_id == *id)?.clone();
+        Some((live, frames.clone()))
     }
 
     pub fn scan_info(&self) -> Option<ScanInfo> {
@@ -656,6 +668,7 @@ impl Worker {
                     fps_history,
                     system: cap.and_then(|c| c.hw.as_ref()).map(|(s, _)| s.clone()),
                     process: cap.and_then(|c| c.hw.as_ref()).map(|(_, p)| p.clone()),
+                    present_mode: summary.as_ref().and_then(|s| s.present_mode.clone()),
                     gpu_limit: cap
                         .and_then(|c| c.hw.as_ref())
                         .and_then(|(s, _)| s.gpu.throttle)
@@ -664,6 +677,13 @@ impl Worker {
                 }
             })
             .collect();
+        let focus = live
+            .iter()
+            .find(|g| g.confirmed && !g.waiting_to_end)
+            .and_then(|g| captures.get(&g.game_id).map(|c| (g.game_id, c.frames.clone())));
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.focus = focus;
+        }
         let changed = match self.shared.lock() {
             Ok(mut shared) if shared.live != live => {
                 shared.live = live.clone();

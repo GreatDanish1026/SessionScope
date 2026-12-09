@@ -11,12 +11,14 @@
 //! (time between frames reaching the screen), so frame generation's
 //! back-to-back presents do not read as constant stutter.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use serde::Serialize;
 
 pub const BUCKET_MS: f64 = 0.1;
 pub const BUCKETS: usize = 2500; // 0 .. 250 ms; slower frames go to the overflow total
+/// Frames kept for the live overlay's frame-time graph.
+pub const RECENT: usize = 600;
 
 /// Column positions in PresentMon's header.
 #[derive(Debug, Clone)]
@@ -259,6 +261,12 @@ pub struct SessionFrames {
     modes: HashMap<String, u64>,
     runtimes: HashMap<String, u64>,
     last_frame_wall_ms: Option<i64>,
+    /// Swap chain and pacing source of the last closed second; the live
+    /// feed follows it (all frames until the first second closes).
+    main_chain: Option<(u32, String)>,
+    display_pacing: bool,
+    /// (wall ms, pacing ms) of the newest frames, for the overlay.
+    recent: VecDeque<(i64, f32)>,
 }
 
 impl SessionFrames {
@@ -280,6 +288,9 @@ impl SessionFrames {
             modes: HashMap::new(),
             runtimes: HashMap::new(),
             last_frame_wall_ms: None,
+            main_chain: None,
+            display_pacing: true,
+            recent: VecDeque::with_capacity(RECENT),
         }
     }
 
@@ -297,8 +308,48 @@ impl SessionFrames {
         if at < self.session_start_ms {
             return;
         }
+        let follows = self
+            .main_chain
+            .as_ref()
+            .is_none_or(|(pid, chain)| *pid == frame.pid && *chain == frame.swap_chain);
+        if follows {
+            let pacing = if self.display_pacing { frame.displayed_ms } else { Some(frame.frame_ms) };
+            if let Some(ms) = pacing.or(if self.main_chain.is_none() { Some(frame.frame_ms) } else { None }) {
+                if self.recent.len() == RECENT {
+                    self.recent.pop_front();
+                }
+                self.recent.push_back((wall_ms, ms as f32));
+            }
+        }
         let second = (at - self.session_start_ms) / 1000;
         self.open.entry(second).or_default().push(frame);
+    }
+
+    /// Newest pacing frame times (oldest first), at most `max`.
+    pub fn recent_frames(&self, max: usize) -> Vec<f32> {
+        let skip = self.recent.len().saturating_sub(max);
+        self.recent.iter().skip(skip).map(|(_, ms)| *ms).collect()
+    }
+
+    /// Live FPS and median frame time over the newest second of frames;
+    /// None when no frames arrived for 3 s (menu, alt-tab, loading); PresentMon
+    /// hands frames over in batches, so a shorter cutoff would flicker.
+    pub fn live_rate(&self, now_wall_ms: i64) -> Option<(f64, f64)> {
+        let (last_wall, _) = *self.recent.back()?;
+        if now_wall_ms - last_wall > 3_000 {
+            return None;
+        }
+        let mut sum = 0.0;
+        let mut times = Vec::new();
+        for (_, ms) in self.recent.iter().rev() {
+            if sum >= 1000.0 {
+                break;
+            }
+            sum += *ms as f64;
+            times.push(*ms as f64);
+        }
+        times.sort_by(f64::total_cmp);
+        Some((1000.0 * times.len() as f64 / sum, percentile_sorted(&times, 0.5)))
     }
 
     pub fn last_frame_wall_ms(&self) -> Option<i64> {
@@ -339,7 +390,9 @@ impl SessionFrames {
         // 16 ms pairs at an even 120 fps on screen). Without display data
         // (tracking off, most frames dropped) fall back to present intervals.
         let shown: Vec<f64> = main.iter().filter_map(|f| f.displayed_ms).collect();
-        let mut pacing: Vec<f64> = if shown.len() * 2 >= main.len() {
+        self.display_pacing = shown.len() * 2 >= main.len();
+        self.main_chain = Some((pid, chain.clone()));
+        let mut pacing: Vec<f64> = if self.display_pacing {
             shown
         } else {
             main.iter().map(|f| f.frame_ms).collect()
@@ -520,6 +573,28 @@ mod tests {
         assert!(samples.iter().all(|x| (x.frame_p50_ms - 8.335).abs() < 1e-9));
         assert!((summary.low_1pct_fps.unwrap() - 1000.0 / 8.35).abs() < 0.2);
         assert!((summary.avg_fps.unwrap() - 120.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn live_rate_follows_the_main_swap_chain() {
+        let mut s = SessionFrames::new(0);
+        // Second 0: game at 100 fps plus a 2 fps launcher; closes and locks the chain.
+        for i in 0..100 {
+            s.push(frame(1, "game", i as f64 * 10.0, 10.0), i * 10);
+        }
+        s.push(frame(2, "launcher", 500.0, 500.0), 500);
+        s.close_until(3_000, 1000);
+        // Second 1: game speeds up to 200 fps; the launcher keeps presenting.
+        for i in 0..200 {
+            s.push(frame(1, "game", 1000.0 + i as f64 * 5.0, 5.0), 1000 + i * 5);
+        }
+        s.push(frame(2, "launcher", 1500.0, 900.0), 1500);
+        let (fps, median) = s.live_rate(2000).unwrap();
+        assert!((fps - 200.0).abs() < 1e-9, "{fps}");
+        assert!((median - 5.0).abs() < 1e-9);
+        assert_eq!(s.recent_frames(3), vec![5.0, 5.0, 5.0]);
+        assert!(s.live_rate(2_500).is_some());
+        assert!(s.live_rate(5_500).is_none(), "stale after 3 s without frames");
     }
 
     #[test]

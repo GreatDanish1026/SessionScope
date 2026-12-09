@@ -26,7 +26,7 @@ function useNow(intervalMs = 1000) {
   return now;
 }
 
-function NowPlayingCard({ session, now }) {
+function NowPlayingCard({ session, now, overlay }) {
   const state = !session.confirmed ? "Confirming launch…" : session.waitingToEnd ? "Closing…" : "Logging";
   return (
     <div
@@ -70,6 +70,7 @@ function NowPlayingCard({ session, now }) {
         </div>
         <HardwareRow session={session} />
         <CaptureNote session={session} />
+        <OverlayNote session={session} overlay={overlay} />
       </div>
     </div>
   );
@@ -188,6 +189,27 @@ function HardwareRow({ session }) {
   );
 }
 
+function OverlayNote({ session, overlay }) {
+  const s = overlay?.settings;
+  if (!s || !session.confirmed) return null;
+  // Exclusive fullscreen ("Legacy" present modes) cannot show a separate window on top.
+  const exclusive = /Legacy/i.test(session.presentMode ?? "");
+  if (exclusive && s.enabled) {
+    return (
+      <div className="relative mt-3 flex items-center gap-2 text-xs text-[var(--color-ink-2)]">
+        <AlertTriangle size={14} color="var(--color-warning)" />
+        This game runs in exclusive fullscreen, where the overlay cannot appear. Switch it to borderless
+        {overlay.rtssRunning ? ", or turn on RTSS output in Settings." : "."}
+      </div>
+    );
+  }
+  return (
+    <div className="relative mt-3 text-xs text-[var(--color-ink-3)]">
+      Overlay {s.enabled ? "on" : "off"} · <span className="tabular">{s.hotkey}</span> toggles it in game
+    </div>
+  );
+}
+
 function CaptureNote({ session }) {
   if (session.capture === "capturing") return null;
   const unavailable = session.capture === "unavailable";
@@ -296,7 +318,7 @@ function StatusRow({ ok, warn, icon: Icon, title, detail }) {
   );
 }
 
-export default function Home({ live, games, sessions, status }) {
+export default function Home({ live, games, sessions, status, overlay }) {
   const now = useNow();
   const installed = games.filter((g) => g.installed && !g.ignored).length;
   const totalMs = games.reduce((sum, g) => sum + g.totalMs, 0);
@@ -310,7 +332,7 @@ export default function Home({ live, games, sessions, status }) {
       </header>
 
       <section className="flex flex-col gap-3">
-        {live.length ? live.map((s) => <NowPlayingCard key={s.gameId} session={s} now={now} />) : <EmptyNowPlaying />}
+        {live.length ? live.map((s) => <NowPlayingCard key={s.gameId} session={s} now={now} overlay={overlay} />) : <EmptyNowPlaying />}
       </section>
 
       <section className="grid grid-cols-3 gap-4">

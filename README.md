@@ -2,7 +2,7 @@
 
 Automatic game performance tracking for Windows. SessionScope runs in the tray, notices when a game starts, logs the whole session (frame times, CPU, GPU, temperatures, memory) and shows summaries and trends per game.
 
-Status: **Stage 4** — installed-game discovery (Steam, Epic, GOG, EA app, Ubisoft Connect, Xbox app, user library folders), automatic session start/end, and frame capture with PresentMon (live FPS, per-second samples, 1% / 0.1% lows, stutters) and hardware telemetry (GPU via NVML, CPU per core, RAM, the game's own CPU and memory). Runs in the tray, can start with Windows, single instance. The performance overlay comes in Stage 5. See [docs/ANALYSIS.md](docs/ANALYSIS.md) for the design and the stage plan.
+Status: **Stage 5** — installed-game discovery (Steam, Epic, GOG, EA app, Ubisoft Connect, Xbox app, user library folders), automatic session start/end, and frame capture with PresentMon (live FPS, per-second samples, 1% / 0.1% lows, stutters) and hardware telemetry (GPU via NVML, CPU per core, RAM, the game's own CPU and memory). Runs in the tray, can start with Windows, single instance. Has its own in-game performance overlay (no RTSS or other software needed). See [docs/ANALYSIS.md](docs/ANALYSIS.md) for the design and the stage plan.
 
 ## How detection works
 
@@ -22,6 +22,17 @@ Status: **Stage 4** — installed-game discovery (Steam, Epic, GOG, EA app, Ubis
 - Start with Windows uses your account's Run entry (no administrator rights, no UAC) and starts in the tray by default.
 - Frame capture without administrator rights needs membership in Performance Log Users. Settings shows whether capture is ready and, if not, offers to join the group (one UAC prompt, active after the next sign-in).
 - Only one SessionScope runs: starting it again opens the existing window.
+
+## In-game overlay
+
+![Centered overlay](docs/stage5-overlay-center.png)
+
+- SessionScope draws the overlay in its own see-through window: nothing is injected into the game and no other software is needed. It stays on top, ignores the mouse, never takes focus and is left out of Alt+Tab.
+- It appears while a logged game is the foreground window and hides when you switch away. Ctrl+Shift+F10 (changeable) turns it on and off.
+- Shows live FPS and frame time, the 1% low, a frame-time graph with spikes marked, GPU load / temperature / power, CPU load and busiest core, VRAM and RAM. The background is fully transparent by default; text has a crisp dark outline so it reads on bright and dark scenes. An optional backdrop can be raised in Settings.
+- Positions: the four corners (full card or compact line) or centered along the top or bottom edge (one line). Size, metrics and backdrop are set in Settings, with a live preview.
+- Works in borderless and windowed games, the usual mode for DX12. Exclusive fullscreen cannot show another window on top; Home says so for such a game. Tested with Resonance (DX12 borderless): present mode stays Hardware: Independent Flip with the overlay on.
+- Optional: when RTSS is running, Settings offers "Also show in RTSS", which adds SessionScope's numbers to RTSS's on-screen display (that also reaches exclusive-fullscreen games). Off by default; nothing depends on it.
 
 ## Build
 

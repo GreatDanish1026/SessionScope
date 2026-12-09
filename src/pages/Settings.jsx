@@ -2,6 +2,7 @@ import { useState } from "react";
 import { AlertTriangle, CheckCircle2, Loader2, MonitorUp, Pause, Play, ShieldCheck } from "lucide-react";
 
 import { joinPerfLogUsers, setAutostart, setPaused, setTrayOptions } from "../services/app";
+import OverlaySettings from "./OverlaySettings";
 
 function Toggle({ checked, onChange, disabled }) {
   return (
@@ -105,7 +106,7 @@ function CaptureRights({ settings, onChanged }) {
   );
 }
 
-export default function Settings({ settings, status, onChanged }) {
+export default function Settings({ settings, status, onChanged, overlay, onOverlayChanged }) {
   const [error, setError] = useState(null);
   if (!settings) return null;
 
@@ -123,7 +124,7 @@ export default function Settings({ settings, status, onChanged }) {
     <div className="mx-auto max-w-3xl space-y-6">
       <header>
         <h1 className="text-3xl font-semibold tracking-tight">Settings</h1>
-        <p className="mt-1 text-sm text-[var(--color-ink-2)]">How SessionScope starts, hides and records.</p>
+        <p className="mt-1 text-sm text-[var(--color-ink-2)]">How SessionScope records, shows its overlay, starts and hides.</p>
       </header>
 
       {error && (
@@ -151,6 +152,8 @@ export default function Settings({ settings, status, onChanged }) {
         </Row>
         <CaptureRights settings={settings} onChanged={onChanged} />
       </Section>
+
+      <OverlaySettings view={overlay} onChanged={onOverlayChanged} />
 
       <Section title="Startup">
         <Row title="Start with Windows" detail="Runs when you sign in, for your account only (no administrator rights).">

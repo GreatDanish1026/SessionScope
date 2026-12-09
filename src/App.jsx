@@ -9,6 +9,7 @@ import {
   getLibraryFolders,
   getLiveSessions,
   getScanInfo,
+  getOverlaySettings,
   getSettings,
   listGames,
   onEvent,
@@ -24,6 +25,7 @@ export default function App() {
   const [folders, setFolders] = useState([]);
   const [scanInfo, setScanInfo] = useState(null);
   const [settings, setSettings] = useState(null);
+  const [overlay, setOverlay] = useState(null);
 
   const refreshLibrary = useCallback(() => {
     listGames().then(setGames, console.error);
@@ -41,6 +43,8 @@ export default function App() {
     getLiveSessions().then(setLive, console.error);
     const refreshSettings = () => getSettings().then(setSettings, console.error);
     refreshSettings();
+    const refreshOverlay = () => getOverlaySettings().then(setOverlay, console.error);
+    refreshOverlay();
     refreshLibrary();
     refreshSessions();
     const offs = [
@@ -49,6 +53,7 @@ export default function App() {
       onEvent("sessions-changed", refreshSessions),
       onEvent("settings-changed", refreshSettings),
       onEvent("paused-changed", refreshSettings),
+      onEvent("overlay-settings-changed", refreshOverlay),
     ];
     return () => offs.forEach((off) => off());
   }, [refreshLibrary, refreshSessions]);
@@ -59,11 +64,19 @@ export default function App() {
         paused={settings?.paused}
       />
       <main className="flex-1 overflow-y-auto px-10 py-8">
-        {page === "home" && <Home live={live} games={games} sessions={sessions} status={status} />}
+        {page === "home" && <Home live={live} games={games} sessions={sessions} status={status} overlay={overlay} />}
         {page === "games" && (
           <Games games={games} folders={folders} scanInfo={scanInfo} onChanged={refreshLibrary} />
         )}
-        {page === "settings" && <Settings settings={settings} status={status} onChanged={setSettings} />}
+        {page === "settings" && (
+          <Settings
+            settings={settings}
+            status={status}
+            onChanged={setSettings}
+            overlay={overlay}
+            onOverlayChanged={setOverlay}
+          />
+        )}
       </main>
     </div>
   );

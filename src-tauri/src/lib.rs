@@ -6,8 +6,10 @@ mod games;
 mod library;
 mod matcher;
 mod monitor;
+mod overlay;
 mod presentmon;
 mod procs;
+mod rtss;
 mod shell;
 mod system;
 mod telemetry;
@@ -230,6 +232,67 @@ async fn join_perf_log_users(app: tauri::AppHandle) -> CmdResult<SettingsView> {
     Ok(settings_view(&app))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OverlayView {
+    settings: overlay::OverlaySettings,
+    rtss_running: bool,
+}
+
+fn overlay_view(app: &tauri::AppHandle) -> OverlayView {
+    OverlayView { settings: app.state::<overlay::Overlay>().settings(), rtss_running: rtss::running() }
+}
+
+#[tauri::command]
+fn get_overlay_settings(app: tauri::AppHandle) -> OverlayView {
+    overlay_view(&app)
+}
+
+/// Saves overlay settings; a changed hotkey is registered first and an
+/// unusable one (bad text, taken by another app) is refused.
+#[tauri::command]
+fn set_overlay_settings(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    settings: overlay::OverlaySettings,
+) -> CmdResult<OverlayView> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let settings = settings.clean();
+    let current = app.state::<overlay::Overlay>().settings();
+    if settings.hotkey != current.hotkey {
+        let shortcuts = app.global_shortcut();
+        shortcuts
+            .register(settings.hotkey.as_str())
+            .map_err(|e| format!("Cannot use {} as the overlay hotkey: {e}", settings.hotkey))?;
+        let _ = shortcuts.unregister(current.hotkey.as_str());
+    }
+    with_db(&state, |conn| overlay::save_settings(conn, &settings))?;
+    if let Ok(mut s) = app.state::<overlay::Overlay>().settings.lock() {
+        *s = settings;
+    }
+    Ok(overlay_view(&app))
+}
+
+#[tauri::command]
+fn overlay_content_size(app: tauri::AppHandle, width: f64, height: f64) {
+    overlay::set_content_size(&app, width, height);
+}
+
+/// Hotkey: overlay on/off (saved, so it survives a restart).
+fn toggle_overlay(app: &tauri::AppHandle) {
+    let overlay = app.state::<overlay::Overlay>();
+    let mut settings = overlay.settings();
+    settings.enabled = !settings.enabled;
+    if let Some(state) = app.try_state::<AppState>() {
+        let _ = with_db(&state, |conn| overlay::save_settings(conn, &settings));
+        state.log.line(format!("Overlay {}", if settings.enabled { "on" } else { "off" }));
+    }
+    if let Ok(mut s) = overlay.settings.lock() {
+        *s = settings;
+    }
+    let _ = app.emit("overlay-settings-changed", ());
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -240,6 +303,15 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        toggle_overlay(app);
+                    }
+                })
+                .build(),
+        )
         .on_window_event(shell::on_window_event)
         .setup(|app| {
             let data_dir = app.path().app_local_data_dir()?;
@@ -252,6 +324,7 @@ pub fn run() {
                 if system::is_elevated() { " (elevated)" } else { "" }
             ));
             let settings = shell::load_settings(&conn);
+            let overlay_settings = overlay::load_settings(&conn);
             let monitor = Monitor::start(app.handle().clone(), db_path.clone(), log.clone());
             app.manage(monitor);
 
@@ -266,6 +339,14 @@ pub fn run() {
             app.manage(AppState { db: Mutex::new(conn), db_path, data_dir, log });
 
             shell::create_tray(app.handle(), settings)?;
+            {
+                use tauri_plugin_global_shortcut::GlobalShortcutExt;
+                let state = app.state::<AppState>();
+                if let Err(e) = app.global_shortcut().register(overlay_settings.hotkey.as_str()) {
+                    state.log.line(format!("Overlay hotkey {} unavailable: {e}", overlay_settings.hotkey));
+                }
+            }
+            overlay::init(app.handle(), overlay_settings);
             if !std::env::args().any(|a| a == shell::MINIMIZED_ARG) {
                 shell::show_main(app.handle());
             }
@@ -287,6 +368,9 @@ pub fn run() {
             set_autostart,
             set_paused,
             join_perf_log_users,
+            get_overlay_settings,
+            set_overlay_settings,
+            overlay_content_size,
         ])
         .build(tauri::generate_context!())
         .expect("error while building SessionScope");
@@ -297,6 +381,7 @@ pub fn run() {
             api.prevent_exit();
         }
         tauri::RunEvent::Exit => {
+            overlay::shutdown(handle);
             if let Some(monitor) = handle.try_state::<Monitor>() {
                 monitor.shutdown();
             }

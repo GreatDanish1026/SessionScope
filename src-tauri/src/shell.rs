@@ -178,6 +178,13 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     if window.label() != "main" {
         return;
     }
+    if let tauri::WindowEvent::Destroyed = event {
+        let app = window.app_handle();
+        if !keep_running(app) {
+            app.exit(0);
+        }
+        return;
+    }
     if let tauri::WindowEvent::Resized(_) = event {
         let app = window.app_handle();
         let minimize_to_tray = app.try_state::<Shell>().map(|s| s.settings().minimize_to_tray).unwrap_or(false);

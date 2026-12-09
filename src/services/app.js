@@ -22,6 +22,9 @@ export const setAutostart = (enabled, minimized) => invoke("set_autostart", { en
 export const setPaused = (paused) => invoke("set_paused", { paused });
 export const joinPerfLogUsers = () => invoke("join_perf_log_users");
 
+export const getOverlaySettings = () => invoke("get_overlay_settings");
+export const setOverlaySettings = (settings) => invoke("set_overlay_settings", { settings });
+
 /** Subscribe to a backend event; returns an unsubscribe function for useEffect. */
 export function onEvent(name, handler) {
   const pending = listen(name, (event) => handler(event.payload));
