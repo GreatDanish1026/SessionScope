@@ -22,6 +22,10 @@ export const setAutostart = (enabled, minimized) => invoke("set_autostart", { en
 export const setPaused = (paused) => invoke("set_paused", { paused });
 export const joinPerfLogUsers = () => invoke("join_perf_log_users");
 
+export const getSessionDetail = (sessionId) => invoke("get_session_detail", { sessionId });
+export const listSessions = (gameId, limit) => invoke("list_sessions", { gameId, limit });
+export const setSessionNotes = (sessionId, notes, tags) => invoke("set_session_notes", { sessionId, notes, tags });
+export const allSessionTags = () => invoke("all_session_tags");
 export const getGameDetail = (gameId) => invoke("get_game_detail", { gameId });
 export const setFetchArt = (enabled) => invoke("set_fetch_art", { enabled });
 

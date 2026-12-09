@@ -256,7 +256,7 @@ function StatTile({ icon: Icon, color, label, value }) {
   );
 }
 
-function RecentSessions({ sessions, onOpenGame }) {
+function RecentSessions({ sessions, onOpenSession }) {
   if (!sessions.length) {
     return <div className="px-1 py-6 text-sm text-[var(--color-ink-2)]">Sessions appear here after you play.</div>;
   }
@@ -265,7 +265,7 @@ function RecentSessions({ sessions, onOpenGame }) {
       {sessions.map((s) => (
         <button
           key={s.id}
-          onClick={() => onOpenGame?.(s.gameId)}
+          onClick={() => onOpenSession?.(s.id)}
           className="-mx-2 flex items-center gap-4 rounded-lg border-b border-[var(--color-hairline)] px-3 py-3 text-left last:border-b-0 hover:bg-[var(--color-raised)]/50"
         >
           <div className="min-w-0 flex-1">
@@ -319,7 +319,7 @@ function StatusRow({ ok, warn, icon: Icon, title, detail }) {
   );
 }
 
-export default function Home({ live, games, sessions, status, overlay, onOpenGame }) {
+export default function Home({ live, games, sessions, status, overlay, onOpenSession }) {
   const now = useNow();
   const installed = games.filter((g) => g.installed && !g.ignored).length;
   const totalMs = games.reduce((sum, g) => sum + g.totalMs, 0);
@@ -344,7 +344,7 @@ export default function Home({ live, games, sessions, status, overlay, onOpenGam
 
       <section className="card px-5 py-4">
         <h2 className="mb-2 text-sm font-semibold uppercase tracking-wider text-[var(--color-ink-3)]">Recent sessions</h2>
-        <RecentSessions sessions={sessions} onOpenGame={onOpenGame} />
+        <RecentSessions sessions={sessions} onOpenSession={onOpenSession} />
       </section>
 
       {status && (

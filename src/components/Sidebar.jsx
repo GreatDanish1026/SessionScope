@@ -3,7 +3,7 @@ import { Activity, Gamepad2, History, LayoutDashboard, Settings } from "lucide-r
 export const NAV = [
   { id: "home", label: "Home", icon: LayoutDashboard },
   { id: "games", label: "Games", icon: Gamepad2 },
-  { id: "sessions", label: "Sessions", icon: History, soon: true },
+  { id: "sessions", label: "Sessions", icon: History },
   { id: "settings", label: "Settings", icon: Settings },
 ];
 

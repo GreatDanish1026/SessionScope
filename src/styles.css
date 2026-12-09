@@ -100,3 +100,33 @@ body {
   border-radius: 5px;
   border: 2px solid var(--color-page);
 }
+
+/* uPlot (session timeline): dark legend, values in ink, series swatch for identity. */
+.uchart .u-legend {
+  font-size: 12px;
+  color: var(--color-ink-2);
+  text-align: left;
+  margin-left: 52px;
+  margin-top: 2px;
+}
+.uchart .u-legend .u-series {
+  padding: 0 14px 0 0;
+}
+.uchart .u-legend .u-series:first-child .u-label {
+  color: var(--color-ink-3);
+}
+.uchart .u-legend .u-value {
+  color: var(--color-ink);
+  font-variant-numeric: tabular-nums;
+}
+.uchart .u-legend .u-marker {
+  border-radius: 999px;
+  width: 0.6em;
+  height: 0.6em;
+}
+.uchart .u-cursor-x {
+  border-right: 1px solid var(--color-axis);
+}
+.uchart .u-cursor-y {
+  display: none;
+}

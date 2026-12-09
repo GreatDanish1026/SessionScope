@@ -59,11 +59,11 @@ function StatTile({ icon: Icon, color, label, value, unit, detail }) {
   );
 }
 
-function RankedSession({ kind, session }) {
+function RankedSession({ kind, session, onOpen }) {
   if (!session) return null;
   const best = kind === "best";
   return (
-    <div className="card flex items-center gap-4 px-5 py-4">
+    <button onClick={() => onOpen(session.id)} className="card flex items-center gap-4 px-5 py-4 text-left transition-colors hover:border-[var(--color-axis)]">
       <div
         className="grid h-10 w-10 shrink-0 place-items-center rounded-xl"
         style={{ background: best ? "rgb(10 172 35 / 0.15)" : "rgb(241 138 89 / 0.15)" }}
@@ -84,11 +84,11 @@ function RankedSession({ kind, session }) {
         </div>
         <div className="tabular text-xs text-[var(--color-ink-3)]">1% low {num(session.low1pctFps)}</div>
       </div>
-    </div>
+    </button>
   );
 }
 
-function SessionTable({ detail }) {
+function SessionTable({ detail, onOpen }) {
   const marks = { [detail.bestSession]: "best", [detail.worstSession]: "weakest" };
   return (
     <div className="overflow-x-auto">
@@ -108,7 +108,7 @@ function SessionTable({ detail }) {
         </thead>
         <tbody>
           {detail.sessions.map((s) => (
-            <tr key={s.id} className="border-b border-[var(--color-hairline)] last:border-b-0 hover:bg-[var(--color-raised)]/40">
+            <tr key={s.id} onClick={() => onOpen(s.id)} className="cursor-pointer border-b border-[var(--color-hairline)] last:border-b-0 hover:bg-[var(--color-raised)]/40">
               <td className="py-2.5 pr-3">
                 <div className="flex items-center gap-2">
                   {longDate(s.startedAt)}
@@ -145,7 +145,7 @@ function SessionTable({ detail }) {
   );
 }
 
-export default function GamePage({ gameId, live, onBack }) {
+export default function GamePage({ gameId, live, onBack, onOpenSession }) {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState(null);
 
@@ -240,6 +240,7 @@ export default function GamePage({ gameId, live, onBack }) {
             {trend.length >= 2 ? (
               <TrendChart
                 points={trend}
+                onSelect={(p) => onOpenSession(p.id)}
                 unit="fps"
                 formatX={pointLabel}
                 series={[
@@ -255,8 +256,8 @@ export default function GamePage({ gameId, live, onBack }) {
           </section>
 
           <div className="grid gap-4 lg:grid-cols-2">
-            <RankedSession kind="best" session={byId[detail.bestSession]} />
-            <RankedSession kind="worst" session={byId[detail.worstSession]} />
+            <RankedSession kind="best" session={byId[detail.bestSession]} onOpen={onOpenSession} />
+            <RankedSession kind="worst" session={byId[detail.worstSession]} onOpen={onOpenSession} />
           </div>
 
           <section className="card px-6 py-5">
@@ -267,7 +268,7 @@ export default function GamePage({ gameId, live, onBack }) {
 
           <section className="card px-6 py-5">
             <h2 className="mb-3 text-sm font-semibold">Sessions</h2>
-            <SessionTable detail={detail} />
+            <SessionTable detail={detail} onOpen={onOpenSession} />
           </section>
         </>
       )}

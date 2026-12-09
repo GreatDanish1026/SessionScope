@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 
 import Sidebar from "./components/Sidebar";
 import GamePage from "./pages/GamePage";
+import SessionPage from "./pages/SessionPage";
+import Sessions from "./pages/Sessions";
 import Games from "./pages/Games";
 import Home from "./pages/Home";
 import Settings from "./pages/Settings";
@@ -20,10 +22,18 @@ import {
 export default function App() {
   const [page, setPage] = useState("home");
   const [gameId, setGameId] = useState(null);
+  const [sessionId, setSessionId] = useState(null);
+  const [sessionBack, setSessionBack] = useState("sessions");
   const openGame = (id) => {
     setGameId(id);
     setPage("game");
   };
+  const openSession = (id) => {
+    setSessionBack(page === "session" ? sessionBack : page);
+    setSessionId(id);
+    setPage("session");
+  };
+  const BACK_LABELS = { home: "Home", game: "Game", sessions: "Sessions", games: "Games" };
   const [status, setStatus] = useState(null);
   const [live, setLive] = useState([]);
   const [games, setGames] = useState([]);
@@ -67,16 +77,26 @@ export default function App() {
 
   return (
     <div className="app-backdrop flex h-full">
-      <Sidebar active={page === "game" ? "games" : page} onSelect={setPage} liveCount={live.filter((s) => s.confirmed).length}
+      <Sidebar active={page === "game" ? "games" : page === "session" ? "sessions" : page} onSelect={setPage} liveCount={live.filter((s) => s.confirmed).length}
         paused={settings?.paused}
       />
       <main className="flex-1 overflow-y-auto px-10 py-8">
-        {page === "home" && <Home live={live} games={games} sessions={sessions} status={status} overlay={overlay} onOpenGame={openGame} />}
+        {page === "home" && <Home live={live} games={games} sessions={sessions} status={status} overlay={overlay} onOpenSession={openSession} />}
         {page === "games" && (
           <Games games={games} folders={folders} scanInfo={scanInfo} onChanged={refreshLibrary} onOpen={openGame} live={live} />
         )}
         {page === "game" && gameId != null && (
-          <GamePage key={gameId} gameId={gameId} live={live} onBack={() => setPage("games")} />
+          <GamePage key={gameId} gameId={gameId} live={live} onBack={() => setPage("games")} onOpenSession={openSession} />
+        )}
+        {page === "sessions" && <Sessions games={games} onOpen={openSession} />}
+        {page === "session" && sessionId != null && (
+          <SessionPage
+            key={sessionId}
+            sessionId={sessionId}
+            backLabel={BACK_LABELS[sessionBack] ?? "Back"}
+            onBack={() => setPage(sessionBack)}
+            onOpenGame={openGame}
+          />
         )}
         {page === "settings" && (
           <Settings

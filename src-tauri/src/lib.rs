@@ -1,3 +1,4 @@
+mod analysis;
 mod applog;
 mod art;
 mod capture;
@@ -247,6 +248,34 @@ fn overlay_view(app: &tauri::AppHandle) -> OverlayView {
 }
 
 #[tauri::command]
+fn get_session_detail(state: tauri::State<'_, AppState>, session_id: i64) -> CmdResult<analysis::SessionDetail> {
+    with_db(&state, |conn| analysis::session_detail(conn, session_id))
+}
+
+#[tauri::command]
+fn list_sessions(state: tauri::State<'_, AppState>, game_id: Option<i64>, limit: Option<i64>) -> CmdResult<Vec<games::SessionRow>> {
+    with_db(&state, |conn| games::list_sessions(conn, game_id, limit.unwrap_or(500)))
+}
+
+#[tauri::command]
+fn set_session_notes(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    session_id: i64,
+    notes: String,
+    tags: Vec<String>,
+) -> CmdResult<()> {
+    with_db(&state, |conn| analysis::set_notes(conn, session_id, &notes, &tags))?;
+    let _ = app.emit("sessions-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+fn all_session_tags(state: tauri::State<'_, AppState>) -> CmdResult<Vec<String>> {
+    with_db(&state, |conn| Ok(analysis::all_tags(conn)))
+}
+
+#[tauri::command]
 fn get_game_detail(state: tauri::State<'_, AppState>, game_id: i64) -> CmdResult<games::GameDetail> {
     with_db(&state, |conn| games::game_detail(conn, game_id))
 }
@@ -400,6 +429,10 @@ pub fn run() {
             set_overlay_settings,
             overlay_content_size,
             get_game_detail,
+            get_session_detail,
+            list_sessions,
+            set_session_notes,
+            all_session_tags,
             set_fetch_art,
         ])
         .build(tauri::generate_context!())

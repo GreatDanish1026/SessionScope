@@ -136,6 +136,10 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE games ADD COLUMN logo_path TEXT;
     ALTER TABLE games ADD COLUMN art_checked_at INTEGER;
     "#,
+    // 6: session tags (JSON array of strings; notes exists since 1)
+    r#"
+    ALTER TABLE sessions ADD COLUMN tags TEXT;
+    "#,
 ];
 
 /// Number of migrations this build knows about.

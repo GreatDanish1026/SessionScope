@@ -1,0 +1,547 @@
+import { useEffect, useMemo, useState } from "react";
+import { ArrowLeft, Cpu, Gauge, Layers, MonitorPlay, Save, Tag, Timer, TrendingDown, X, Zap } from "lucide-react";
+
+import FrameHistogram from "../components/FrameHistogram";
+import GameCover from "../components/GameCover";
+import StoreBadge from "../components/StoreBadge";
+import UChart, { AXIS_SIZE, formatClock } from "../components/UChart";
+import { formatDuration } from "../lib/format";
+import { allSessionTags, getSessionDetail, setSessionNotes } from "../services/app";
+
+const num = (v, d = 0) =>
+  v == null ? "—" : v.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+const longDate = (ms) =>
+  new Date(ms).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+
+// Bottleneck classes: validated categorical set (aqua / orange / blue) + neutral.
+const LIMITS = {
+  gpu: { label: "GPU-limited", color: "var(--color-series-3)", text: "The graphics card was the limit: lower resolution, upscaling or GPU-heavy settings raise FPS." },
+  cpu: { label: "CPU-limited", color: "var(--color-series-2)", text: "The game's CPU work set the pace while the GPU waited: lower CPU-heavy settings (crowds, draw distance, physics) or use frame generation." },
+  capped: { label: "Frame cap / V-Sync", color: "var(--color-series-1)", text: "Neither CPU nor GPU was fully busy: a frame-rate cap or V-Sync held the frame rate, so there is headroom." },
+  mixed: { label: "Mixed", color: "var(--color-ink-3)", text: "No single limit: the load moved between CPU and GPU." },
+};
+
+function StatTile({ icon: Icon, color, label, value, unit, detail }) {
+  return (
+    <div className="card flex flex-col gap-2 px-4 py-3.5">
+      <div className="flex items-center gap-2 text-xs text-[var(--color-ink-2)]">
+        <Icon size={14} color={color} />
+        {label}
+      </div>
+      <div className="tabular text-2xl font-semibold tracking-tight">
+        {value}
+        {unit && <span className="ml-1 text-sm font-normal text-[var(--color-ink-3)]">{unit}</span>}
+      </div>
+      {detail && <div className="truncate text-xs text-[var(--color-ink-3)]">{detail}</div>}
+    </div>
+  );
+}
+
+/** Aligns per-second values onto a 0..n seconds axis (gaps stay null). */
+function align(t, values, xs) {
+  const byT = new Map();
+  t.forEach((s, i) => byT.set(Math.round(s), values[i]));
+  return xs.map((s) => byT.get(s) ?? null);
+}
+
+function quantile(values, q) {
+  const v = values.filter((x) => x != null).sort((a, b) => a - b);
+  return v.length ? v[Math.min(v.length - 1, Math.floor(v.length * q))] : null;
+}
+
+function Verdict({ verdict }) {
+  const total = verdict.gpu + verdict.cpu + verdict.capped + verdict.mixed;
+  if (!verdict.main || !total) {
+    return (
+      <section className="card px-6 py-5 text-sm text-[var(--color-ink-2)]">
+        Not enough rendering time with frame and GPU data for a bottleneck verdict.
+      </section>
+    );
+  }
+  const main = LIMITS[verdict.main];
+  const parts = ["gpu", "cpu", "capped", "mixed"].filter((k) => verdict[k] > 0);
+  return (
+    <section className="card px-6 py-5">
+      <div className="flex items-baseline justify-between gap-4">
+        <h2 className="text-sm font-semibold">
+          Mostly {verdict.main === "capped" ? "held by a frame cap or V-Sync" : main.label.replace("Mixed", "mixed")}
+          <span className="ml-2 font-normal text-[var(--color-ink-3)]">
+            {Math.round((verdict[verdict.main] / total) * 100)}% of {formatDuration(total * 1000)} rendering
+          </span>
+        </h2>
+      </div>
+      <div className="mt-4 flex h-3 w-full gap-0.5 overflow-hidden rounded-full">
+        {parts.map((k) => (
+          <div key={k} style={{ width: `${(verdict[k] / total) * 100}%`, background: LIMITS[k].color }} />
+        ))}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-[var(--color-ink-2)]">
+        {parts.map((k) => (
+          <span key={k} className="flex items-center gap-2">
+            <span className="h-2 w-2 rounded-full" style={{ background: LIMITS[k].color }} />
+            {LIMITS[k].label}
+            <span className="tabular text-[var(--color-ink)]">{Math.round((verdict[k] / total) * 100)}%</span>
+          </span>
+        ))}
+      </div>
+      <p className="mt-3 text-sm text-[var(--color-ink-2)]">{main.text}</p>
+    </section>
+  );
+}
+
+/** Thin strip under the timeline title: each second coloured by its limit. */
+function LimitStrip({ xs, limits }) {
+  const last = xs[xs.length - 1] || 1;
+  return (
+    <div style={{ marginLeft: AXIS_SIZE, marginRight: 12 }}>
+      <svg viewBox={`0 0 ${last + 1} 1`} preserveAspectRatio="none" className="block h-2.5 w-full overflow-hidden rounded-full bg-[var(--color-raised)]">
+        {limits.map((l, i) =>
+          l ? <rect key={i} x={xs[i]} y="0" width="1.05" height="1" fill={LIMITS[l].color} /> : null,
+        )}
+      </svg>
+    </div>
+  );
+}
+
+function ChartBlock({ title, children, note }) {
+  return (
+    <div className="border-t border-[var(--color-hairline)] pt-4 first:border-t-0 first:pt-0">
+      <div className="mb-1 flex items-baseline justify-between">
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--color-ink-2)]">{title}</h3>
+        {note && <span className="text-xs text-[var(--color-ink-3)]">{note}</span>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function Timeline({ detail, compare }) {
+  const s = detail.samples;
+  const model = useMemo(() => {
+    const lastThis = s.t.length ? Math.round(s.t[s.t.length - 1]) : 0;
+    const lastOther = compare?.samples.t.length ? Math.round(compare.samples.t[compare.samples.t.length - 1]) : 0;
+    const xs = Array.from({ length: Math.max(lastThis, lastOther) + 1 }, (_, i) => i);
+    const a = (values) => align(s.t, values, xs);
+    const stutterMarks = a(s.frameMaxMs.map((m, i) => (s.stutters[i] > 0 ? m : null)));
+    const fg = (detail.session.framesGenerated ?? 0) > 0;
+    const ftTop = Math.min(250, Math.max(20, (quantile(s.frameMaxMs, 0.995) ?? 20) * 1.2));
+    const fpsSeries = [{ label: compare ? "This session" : "Presented FPS", color: "var(--metric-fps)", values: a(s.fps), unit: "fps" }];
+    if (compare) {
+      fpsSeries.push({
+        label: `Compared (${new Date(compare.session.startedAt).toLocaleDateString(undefined, { day: "numeric", month: "short" })})`,
+        color: "var(--color-series-4)",
+        values: align(compare.samples.t, compare.samples.fps, xs),
+        unit: "fps",
+      });
+    } else if (fg) {
+      fpsSeries.push({ label: "Displayed FPS", color: "var(--color-series-4)", values: a(s.displayedFps), unit: "fps" });
+    }
+    return {
+      xs,
+      limits: a(s.limit),
+      fps: fpsSeries,
+      frametime: [
+        { label: "Median frame", color: "var(--metric-frametime)", values: a(s.frameP50Ms), unit: "ms", digits: 1, fill: true },
+        { label: "Slowest frame", color: "var(--metric-frametime)", values: a(s.frameMaxMs), unit: "ms", digits: 1, width: 1, dash: [3, 3] },
+        { label: "Stutter", color: "var(--color-series-8)", values: stutterMarks, unit: "ms", digits: 1, points: 9 },
+      ],
+      ftRange: [0, ftTop],
+      gpu: [{ label: "GPU load", color: "var(--metric-gpu)", values: a(s.gpuPct), unit: "%", fill: true }],
+      cpu: [
+        { label: "CPU total", color: "var(--metric-cpu)", values: a(s.cpuPct), unit: "%", fill: true },
+        { label: "Busiest core", color: "var(--metric-cpu)", values: a(s.cpuMaxCorePct), unit: "%", width: 1, dash: [4, 3] },
+      ],
+      temp: [{ label: "GPU temperature", color: "var(--metric-temp)", values: a(s.gpuTempC), unit: "°C" }],
+      memory: [
+        { label: "VRAM", color: "var(--metric-vram)", values: a(s.vramUsedMb.map((v) => (v == null ? null : v / 1024))), unit: "GB", digits: 1 },
+        { label: "RAM", color: "var(--metric-ram)", values: a(s.ramUsedMb.map((v) => (v == null ? null : v / 1024))), unit: "GB", digits: 1 },
+      ],
+      stutterCount: stutterMarks.filter((v) => v != null).length,
+    };
+  }, [s, compare, detail.session.framesGenerated]);
+
+  if (!s.t.length) {
+    return <section className="card px-6 py-8 text-sm text-[var(--color-ink-2)]">This session has no per-second data.</section>;
+  }
+  const pct = [0, 100];
+  return (
+    <section className="card flex flex-col gap-4 px-6 py-5">
+      <div className="flex items-baseline justify-between">
+        <h2 className="text-sm font-semibold">Timeline</h2>
+        <span className="text-xs text-[var(--color-ink-3)]">Hover any chart: all of them follow the same second.</span>
+      </div>
+      <div>
+        <div className="mb-1.5 text-[11px] uppercase tracking-wider text-[var(--color-ink-3)]" style={{ marginLeft: AXIS_SIZE }}>
+          Limit per second
+        </div>
+        <LimitStrip xs={model.xs} limits={model.limits} />
+      </div>
+      <ChartBlock title="Frames per second">
+        <UChart x={model.xs} series={model.fps} syncKey="session" />
+      </ChartBlock>
+      <ChartBlock
+        title="Frame time"
+        note={model.stutterCount ? `${model.stutterCount} second${model.stutterCount === 1 ? "" : "s"} with stutters marked` : "No stutters"}
+      >
+        <UChart x={model.xs} series={model.frametime} syncKey="session" yRange={model.ftRange} />
+      </ChartBlock>
+      <ChartBlock title="GPU load">
+        <UChart x={model.xs} series={model.gpu} syncKey="session" yRange={pct} height={110} />
+      </ChartBlock>
+      <ChartBlock title="CPU load">
+        <UChart x={model.xs} series={model.cpu} syncKey="session" yRange={pct} height={110} />
+      </ChartBlock>
+      <ChartBlock title="GPU temperature">
+        <UChart x={model.xs} series={model.temp} syncKey="session" height={110} />
+      </ChartBlock>
+      <ChartBlock title="Memory">
+        <UChart x={model.xs} series={model.memory} syncKey="session" height={110} showXAxis />
+      </ChartBlock>
+    </section>
+  );
+}
+
+function WorstMoments({ samples }) {
+  const rows = samples.t
+    .map((t, i) => ({ t, max: samples.frameMaxMs[i], stutters: samples.stutters[i], p50: samples.frameP50Ms[i] }))
+    .filter((r) => r.stutters > 0)
+    .sort((a, b) => b.max - a.max)
+    .slice(0, 8);
+  if (!rows.length) return null;
+  return (
+    <section className="card px-6 py-5">
+      <h2 className="mb-1 text-sm font-semibold">Worst stutters</h2>
+      <p className="mb-3 text-xs text-[var(--color-ink-3)]">
+        Seconds with a frame over 2.5× the usual frame time and at least 10 ms slower. Loading screens show here too.
+      </p>
+      <div className="grid grid-cols-[6rem_1fr_7rem_6rem] gap-x-4 text-sm">
+        <span className="pb-2 text-xs text-[var(--color-ink-3)]">At</span>
+        <span className="pb-2 text-xs text-[var(--color-ink-3)]" />
+        <span className="pb-2 text-right text-xs text-[var(--color-ink-3)]">Slowest frame</span>
+        <span className="pb-2 text-right text-xs text-[var(--color-ink-3)]">Usual</span>
+        {rows.map((r) => (
+          <div key={r.t} className="contents">
+            <span className="tabular border-t border-[var(--color-hairline)] py-2">{formatClock(r.t)}</span>
+            <span className="flex items-center border-t border-[var(--color-hairline)] py-2">
+              <span
+                className="h-1.5 rounded-full"
+                style={{ width: `${Math.min(100, (r.max / rows[0].max) * 100)}%`, background: "var(--color-series-8)" }}
+              />
+            </span>
+            <span className="tabular border-t border-[var(--color-hairline)] py-2 text-right font-medium">{num(r.max, 1)} ms</span>
+            <span className="tabular border-t border-[var(--color-hairline)] py-2 text-right text-[var(--color-ink-2)]">
+              {num(r.p50, 1)} ms
+            </span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function Delta({ a, b, higherBetter, unit = "", digits = 0 }) {
+  if (a == null || b == null || b === 0) return <span className="text-[var(--color-ink-3)]">—</span>;
+  const diff = ((a - b) / Math.abs(b)) * 100;
+  if (Math.abs(diff) < 1) return <span className="text-[var(--color-ink-3)]">same</span>;
+  const better = higherBetter ? diff > 0 : diff < 0;
+  return (
+    <span style={{ color: better ? "var(--color-good)" : "var(--color-serious)" }}>
+      {diff > 0 ? "▲" : "▼"} {Math.abs(diff).toFixed(0)}%{" "}
+      <span className="text-[var(--color-ink-3)]">
+        ({better ? "better" : "worse"}, {num(a - b, digits)}
+        {unit})
+      </span>
+    </span>
+  );
+}
+
+function Compare({ detail, compare, onPick }) {
+  const a = detail.session;
+  const b = compare?.session;
+  const rows = b
+    ? [
+        ["Average FPS", a.avgFps, b.avgFps, true, " fps"],
+        ["1% low", a.low1pctFps, b.low1pctFps, true, " fps"],
+        ["0.1% low", a.low01pctFps, b.low01pctFps, true, " fps"],
+        ["99th percentile frame", a.p99FrameMs, b.p99FrameMs, false, " ms", 1],
+        ["Stutters", a.stutterCount, b.stutterCount, false, ""],
+        ["GPU load", a.avgGpuPct, b.avgGpuPct, null, "%"],
+        ["Max GPU temperature", a.maxGpuTempC, b.maxGpuTempC, false, " °C"],
+        ["GPU power", a.avgGpuPowerW, b.avgGpuPowerW, false, " W"],
+      ]
+    : [];
+  return (
+    <section className="card px-6 py-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-semibold">Compare</h2>
+          <p className="text-xs text-[var(--color-ink-3)]">
+            Another session of this game: shown on the FPS chart and the distribution.
+          </p>
+        </div>
+        <select
+          value={b?.id ?? ""}
+          onChange={(e) => onPick(e.target.value ? Number(e.target.value) : null)}
+          className="rounded-lg bg-[var(--color-raised)] px-3 py-2 text-sm outline-none"
+        >
+          <option value="">{detail.siblings.length ? "Pick a session…" : "No other sessions with frame data"}</option>
+          {detail.siblings.map((s) => (
+            <option key={s.id} value={s.id}>
+              {longDate(s.startedAt)} · {formatDuration(s.durationMs)} · {num(s.avgFps)} fps
+            </option>
+          ))}
+        </select>
+      </div>
+      {b && (
+        <div className="mt-4 grid grid-cols-[1fr_7rem_7rem_minmax(12rem,1.2fr)] gap-x-4 text-sm">
+          <span className="pb-2 text-xs text-[var(--color-ink-3)]" />
+          <span className="flex items-center justify-end gap-1.5 pb-2 text-xs text-[var(--color-ink-2)]">
+            <span className="h-2 w-2 rounded-full bg-[var(--metric-fps)]" /> This
+          </span>
+          <span className="flex items-center justify-end gap-1.5 pb-2 text-xs text-[var(--color-ink-2)]">
+            <span className="h-2 w-2 rounded-full bg-[var(--color-series-4)]" /> Compared
+          </span>
+          <span className="pb-2 text-xs text-[var(--color-ink-3)]">Difference</span>
+          {rows.map(([label, x, y, higher, unit, digits = 0]) => (
+            <div key={label} className="contents">
+              <span className="border-t border-[var(--color-hairline)] py-2 text-[var(--color-ink-2)]">{label}</span>
+              <span className="tabular border-t border-[var(--color-hairline)] py-2 text-right font-medium">
+                {num(x, digits)}
+                {x == null ? "" : unit}
+              </span>
+              <span className="tabular border-t border-[var(--color-hairline)] py-2 text-right">
+                {num(y, digits)}
+                {y == null ? "" : unit}
+              </span>
+              <span className="tabular border-t border-[var(--color-hairline)] py-2 text-xs">
+                {higher == null ? (
+                  <span className="text-[var(--color-ink-3)]">{x != null && y != null ? `${num(x - y, digits)}${unit}` : "—"}</span>
+                ) : (
+                  <Delta a={x} b={y} higherBetter={higher} unit={unit} digits={digits} />
+                )}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Notes({ session, onSaved }) {
+  const [notes, setNotes] = useState(session.notes ?? "");
+  const [tags, setTags] = useState(session.tags ?? []);
+  const [draft, setDraft] = useState("");
+  const [known, setKnown] = useState([]);
+  const [saved, setSaved] = useState(true);
+
+  useEffect(() => {
+    allSessionTags().then(setKnown, () => {});
+  }, []);
+
+  const addTag = (t) => {
+    const tag = t.trim();
+    if (tag && !tags.includes(tag)) {
+      setTags([...tags, tag]);
+      setSaved(false);
+    }
+    setDraft("");
+  };
+  const save = () =>
+    setSessionNotes(session.id, notes, tags).then(() => {
+      setSaved(true);
+      onSaved?.();
+    });
+  const suggestions = known.filter((k) => !tags.includes(k) && k.toLowerCase().includes(draft.toLowerCase())).slice(0, 6);
+
+  return (
+    <section className="card px-6 py-5">
+      <div className="mb-3 flex items-center justify-between">
+        <h2 className="text-sm font-semibold">Notes and tags</h2>
+        <button
+          onClick={save}
+          disabled={saved}
+          className="flex items-center gap-2 rounded-lg bg-[var(--color-accent)] px-3 py-1.5 text-xs font-medium text-white disabled:bg-[var(--color-raised)] disabled:text-[var(--color-ink-3)]"
+        >
+          <Save size={13} /> {saved ? "Saved" : "Save"}
+        </button>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {tags.map((t) => (
+          <span key={t} className="flex items-center gap-1.5 rounded-full bg-[var(--color-raised)] py-1 pl-3 pr-1.5 text-xs">
+            <Tag size={11} color="var(--color-accent)" />
+            {t}
+            <button
+              onClick={() => {
+                setTags(tags.filter((x) => x !== t));
+                setSaved(false);
+              }}
+              className="rounded-full p-0.5 text-[var(--color-ink-3)] hover:bg-[var(--color-axis)] hover:text-[var(--color-ink)]"
+            >
+              <X size={11} />
+            </button>
+          </span>
+        ))}
+        <input
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === ",") {
+              e.preventDefault();
+              addTag(draft);
+            }
+          }}
+          placeholder="Add a tag (e.g. DLSS Quality, new driver)"
+          className="min-w-56 flex-1 rounded-lg bg-transparent px-2 py-1 text-xs outline-none placeholder:text-[var(--color-ink-3)]"
+        />
+      </div>
+      {draft && suggestions.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {suggestions.map((s) => (
+            <button key={s} onClick={() => addTag(s)} className="rounded-full border border-[var(--color-hairline)] px-2.5 py-0.5 text-xs text-[var(--color-ink-2)] hover:text-[var(--color-ink)]">
+              {s}
+            </button>
+          ))}
+        </div>
+      )}
+      <textarea
+        value={notes}
+        onChange={(e) => {
+          setNotes(e.target.value);
+          setSaved(false);
+        }}
+        rows={3}
+        placeholder="What did you change or notice? Settings, mods, driver, area of the game…"
+        className="mt-3 w-full resize-y rounded-lg bg-[var(--color-raised)] px-3 py-2 text-sm outline-none placeholder:text-[var(--color-ink-3)]"
+      />
+    </section>
+  );
+}
+
+export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }) {
+  const [detail, setDetail] = useState(null);
+  const [compareId, setCompareId] = useState(null);
+  const [compare, setCompare] = useState(null);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    getSessionDetail(sessionId).then(setDetail, (e) => setError(String(e)));
+  }, [sessionId]);
+  useEffect(() => {
+    if (compareId == null) return setCompare(null);
+    getSessionDetail(compareId).then(setCompare, (e) => setError(String(e)));
+  }, [compareId]);
+
+  if (error) return <div className="text-sm text-[var(--color-critical)]">{error}</div>;
+  if (!detail) return null;
+  const s = detail.session;
+  const durationMs = (s.endedAt ?? Date.now()) - s.startedAt;
+  const fg = (s.framesGenerated ?? 0) > 0;
+  const hours = durationMs / 3_600_000;
+  const game = { id: s.gameId, name: s.gameName, store: s.store, coverPath: s.coverPath, artVersion: s.artVersion };
+
+  return (
+    <div className="mx-auto flex max-w-6xl flex-col gap-6">
+      <header className="flex items-end gap-5">
+        <button onClick={() => onOpenGame(s.gameId)} className="shrink-0" title={`Open ${s.gameName}`}>
+          <GameCover game={game} className="w-20 shadow-lg ring-1 ring-white/10" />
+        </button>
+        <div className="min-w-0 flex-1">
+          <button onClick={onBack} className="mb-2 flex items-center gap-1.5 text-xs text-[var(--color-ink-2)] hover:text-[var(--color-ink)]">
+            <ArrowLeft size={14} /> {backLabel}
+          </button>
+          <h1 className="truncate text-2xl font-semibold tracking-tight">{s.gameName}</h1>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[var(--color-ink-2)]">
+            <StoreBadge store={s.store} />
+            <span>{longDate(s.startedAt)}</span>
+            <span>· {formatDuration(durationMs)}</span>
+            {s.state === "interrupted" && <span>· interrupted</span>}
+            {s.state === "active" && <span style={{ color: "var(--color-good)" }}>· running</span>}
+          </div>
+          <div className="mt-1 truncate text-xs text-[var(--color-ink-3)]">
+            {[s.gpuName, s.gpuDriver && `driver ${s.gpuDriver}`, s.cpuName, s.presentRuntime, s.presentMode].filter(Boolean).join(" · ")}
+          </div>
+        </div>
+      </header>
+
+      {s.avgFps == null ? (
+        <section className="card px-6 py-8 text-sm text-[var(--color-ink-2)]">
+          No frame data for this session{s.captureStatus ? ` (${s.captureStatus})` : ""}. Hardware charts below still apply.
+        </section>
+      ) : (
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-6">
+          <StatTile icon={Gauge} color="var(--metric-fps)" label="Average FPS" value={num(s.avgFps)} unit="fps" detail={`${num(s.framesPresented)} frames`} />
+          <StatTile icon={TrendingDown} color="var(--metric-frametime)" label="1% low" value={num(s.low1pctFps)} unit="fps" />
+          <StatTile icon={TrendingDown} color="var(--metric-frametime)" label="0.1% low" value={num(s.low01pctFps)} unit="fps" />
+          <StatTile icon={Timer} color="var(--metric-frametime)" label="99th pct frame" value={num(s.p99FrameMs, 1)} unit="ms" />
+          <StatTile
+            icon={Zap}
+            color="var(--color-series-8)"
+            label="Stutters"
+            value={num(s.stutterCount)}
+            detail={hours > 0.02 ? `${num((s.stutterCount ?? 0) / hours)} per hour` : undefined}
+          />
+          {fg ? (
+            <StatTile
+              icon={Layers}
+              color="var(--color-series-4)"
+              label="Frame generation"
+              value={num((s.framesGenerated / Math.max(1, s.framesPresented)) * 100)}
+              unit="% generated"
+              detail={`${num(s.framesDisplayed)} displayed`}
+            />
+          ) : (
+            <StatTile icon={MonitorPlay} color="var(--color-accent)" label="Present mode" value={(s.presentMode ?? "—").replace(/^Hardware: /, "")} detail={s.presentMode?.startsWith("Hardware") ? "Hardware" : undefined} />
+          )}
+        </div>
+      )}
+
+      <Verdict verdict={detail.verdict} />
+      <Timeline detail={detail} compare={compare} />
+
+      <div className="grid items-start gap-6 xl:grid-cols-2">
+        {detail.histogram && (
+          <section className="card px-6 py-5">
+            <h2 className="mb-1 text-sm font-semibold">Frame-time distribution</h2>
+            <p className="mb-3 text-xs text-[var(--color-ink-3)]">
+              Share of frames by frame time. A tall, narrow peak means even pacing.
+              {compare?.histogram ? " The outline is the compared session." : ""}
+            </p>
+            <FrameHistogram histogram={detail.histogram} compare={compare?.histogram} />
+          </section>
+        )}
+        <WorstMoments samples={detail.samples} />
+      </div>
+
+      <Compare detail={detail} compare={compare} onPick={setCompareId} />
+      <Notes key={s.id} session={s} />
+
+      <section className="card grid grid-cols-2 gap-x-8 gap-y-2 px-6 py-5 text-sm lg:grid-cols-4">
+        {[
+          ["GPU load", s.avgGpuPct, "%"],
+          ["GPU clock", s.avgGpuClockMhz, " MHz"],
+          ["GPU power", s.avgGpuPowerW, " W"],
+          ["Max GPU temp", s.maxGpuTempC, " °C"],
+          ["CPU load", s.avgCpuPct, "%"],
+          ["Busiest core", s.avgCpuMaxCorePct, "%"],
+          ["Game CPU", s.avgProcessCpuPct, "%"],
+          ["CPU / GPU time per frame", s.avgCpuBusyMs != null ? `${num(s.avgCpuBusyMs, 1)} / ${num(s.avgGpuTimeMs, 1)}` : null, " ms"],
+          ["Max VRAM", s.maxVramMb != null ? s.maxVramMb / 1024 : null, " GB", 1],
+          ["Max RAM", s.maxRamMb != null ? s.maxRamMb / 1024 : null, " GB", 1],
+          ["Game memory", s.maxProcessRamMb != null ? s.maxProcessRamMb / 1024 : null, " GB", 1],
+          ["Executable", s.exeName, ""],
+        ].map(([label, value, unit, digits]) => (
+          <div key={label} className="flex flex-col">
+            <span className="text-xs text-[var(--color-ink-3)]">{label}</span>
+            <span className="tabular truncate">
+              {value == null ? "—" : typeof value === "number" ? `${num(value, digits ?? 0)}${unit}` : `${value}${unit}`}
+            </span>
+          </div>
+        ))}
+      </section>
+      <div className="flex items-center gap-2 text-xs text-[var(--color-ink-3)]">
+        <Cpu size={12} /> Session #{s.id}
+      </div>
+    </div>
+  );
+}

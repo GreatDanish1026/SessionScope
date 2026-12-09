@@ -33,6 +33,18 @@ Status: **Stage 6** — installed-game discovery (Steam, Epic, GOG, EA app, Ubis
 
 ![Game page](docs/stage6-game.png)
 
+## Session analysis
+
+![Session](docs/stage7-session.png)
+
+- Sessions lists every session, searchable by game or tag. Open one (also from Home or a game page) for its full analysis.
+- A verdict says what held the frame rate back, second by second: the GPU, the CPU, a frame cap / V-Sync, or a mix.
+- One timeline: FPS, frame time with every stutter marked, GPU and CPU load, GPU temperature and memory. Hover any chart and all of them show the same second; drag to zoom, double-click to reset.
+- The frame-time distribution and the worst stutters with their time in the session.
+- Compare with another session of the same game, and add notes and tags (e.g. "DLSS Quality", "new driver").
+
+![Timeline](docs/stage7-timeline.png)
+
 ## In-game overlay
 
 ![Centered overlay](docs/stage5-overlay-center.png)

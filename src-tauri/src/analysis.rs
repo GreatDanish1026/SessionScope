@@ -1,0 +1,374 @@
+//! Session analysis: everything the session page draws, read in one call:
+//! the session's summary, its per-second samples (column arrays, compact to
+//! send), its frame-time histogram, a per-second bottleneck verdict, and the
+//! game's other captured sessions to compare against.
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+
+use crate::framestats::BUCKETS;
+
+fn sql_err(context: &'static str) -> impl Fn(rusqlite::Error) -> String {
+    move |e| format!("{context}: {e}")
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionInfo {
+    pub id: i64,
+    pub game_id: i64,
+    pub game_name: String,
+    pub store: String,
+    pub cover_path: Option<String>,
+    pub hero_path: Option<String>,
+    pub art_version: Option<i64>,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub state: String,
+    pub exe_name: Option<String>,
+    pub frames_presented: Option<i64>,
+    pub frames_displayed: Option<i64>,
+    pub frames_generated: Option<i64>,
+    pub avg_fps: Option<f64>,
+    pub low_1pct_fps: Option<f64>,
+    pub low_01pct_fps: Option<f64>,
+    pub p99_frame_ms: Option<f64>,
+    pub stutter_count: Option<i64>,
+    pub present_mode: Option<String>,
+    pub present_runtime: Option<String>,
+    pub gpu_name: Option<String>,
+    pub gpu_driver: Option<String>,
+    pub cpu_name: Option<String>,
+    pub capture_status: Option<String>,
+    pub avg_cpu_busy_ms: Option<f64>,
+    pub avg_gpu_time_ms: Option<f64>,
+    pub avg_cpu_pct: Option<f64>,
+    pub avg_cpu_max_core_pct: Option<f64>,
+    pub avg_process_cpu_pct: Option<f64>,
+    pub avg_gpu_pct: Option<f64>,
+    pub avg_gpu_clock_mhz: Option<f64>,
+    pub max_gpu_temp_c: Option<f64>,
+    pub avg_gpu_power_w: Option<f64>,
+    pub max_vram_mb: Option<f64>,
+    pub max_ram_mb: Option<f64>,
+    pub max_process_ram_mb: Option<f64>,
+    pub notes: Option<String>,
+    pub tags: Vec<String>,
+}
+
+/// Per-second samples as parallel arrays (index = second of the session).
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Samples {
+    pub t: Vec<f64>,
+    pub fps: Vec<Option<f64>>,
+    pub displayed_fps: Vec<Option<f64>>,
+    pub frame_p50_ms: Vec<Option<f64>>,
+    pub frame_p99_ms: Vec<Option<f64>>,
+    pub frame_max_ms: Vec<Option<f64>>,
+    pub stutters: Vec<Option<i64>>,
+    pub cpu_pct: Vec<Option<f64>>,
+    pub cpu_max_core_pct: Vec<Option<f64>>,
+    pub process_cpu_pct: Vec<Option<f64>>,
+    pub gpu_pct: Vec<Option<f64>>,
+    pub gpu_clock_mhz: Vec<Option<f64>>,
+    pub gpu_temp_c: Vec<Option<f64>>,
+    pub gpu_power_w: Vec<Option<f64>>,
+    pub vram_used_mb: Vec<Option<f64>>,
+    pub ram_used_mb: Vec<Option<f64>>,
+    pub process_ram_mb: Vec<Option<f64>>,
+    pub cpu_busy_ms: Vec<Option<f64>>,
+    pub gpu_time_ms: Vec<Option<f64>>,
+    /// Per-second limit class (see `classify`), None while not rendering.
+    pub limit: Vec<Option<&'static str>>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistogramView {
+    pub bucket_ms: f64,
+    pub counts: Vec<u32>,
+    pub overflow_count: i64,
+    pub overflow_sum_ms: f64,
+}
+
+/// Share of rendering seconds per limit class.
+#[derive(Debug, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Verdict {
+    pub gpu: u32,
+    pub cpu: u32,
+    pub capped: u32,
+    pub mixed: u32,
+    /// The class covering most seconds, or None without enough data.
+    pub main: Option<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sibling {
+    pub id: i64,
+    pub started_at: i64,
+    pub duration_ms: i64,
+    pub avg_fps: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDetail {
+    pub session: SessionInfo,
+    pub samples: Samples,
+    pub histogram: Option<HistogramView>,
+    pub verdict: Verdict,
+    /// Other sessions of the same game with frame data, newest first.
+    pub siblings: Vec<Sibling>,
+}
+
+/// What held the frame rate back in one second:
+/// - "gpu": the GPU was busy (load ≥ 92 %, or GPU time ≥ 85 % of the frame);
+/// - "cpu": the game's CPU work filled the frame while the GPU waited;
+/// - "capped": neither was busy, so a frame cap / V-Sync set the pace;
+/// - "mixed": in between.
+/// Seconds without real rendering (menus at < 5 fps, loading) are skipped.
+pub fn classify(fps: Option<f64>, frame_ms: Option<f64>, gpu_pct: Option<f64>, cpu_busy_ms: Option<f64>, gpu_time_ms: Option<f64>) -> Option<&'static str> {
+    let fps = fps?;
+    if fps < 5.0 {
+        return None;
+    }
+    let frame_ms = frame_ms.unwrap_or(1000.0 / fps);
+    let gpu_busy = gpu_pct.is_some_and(|g| g >= 92.0) || gpu_time_ms.is_some_and(|g| g >= 0.85 * frame_ms);
+    if gpu_busy {
+        return Some("gpu");
+    }
+    if cpu_busy_ms.is_some_and(|c| c >= 0.85 * frame_ms) {
+        return Some("cpu");
+    }
+    let gpu_idle = gpu_pct.is_some_and(|g| g < 85.0);
+    let cpu_idle = cpu_busy_ms.is_none_or(|c| c < 0.75 * frame_ms);
+    if gpu_idle && cpu_idle {
+        return Some("capped");
+    }
+    gpu_pct.map(|_| "mixed")
+}
+
+pub fn summarize(limits: &[Option<&'static str>]) -> Verdict {
+    let mut v = Verdict::default();
+    for l in limits.iter().flatten() {
+        match *l {
+            "gpu" => v.gpu += 1,
+            "cpu" => v.cpu += 1,
+            "capped" => v.capped += 1,
+            _ => v.mixed += 1,
+        }
+    }
+    let total = v.gpu + v.cpu + v.capped + v.mixed;
+    if total >= 10 {
+        v.main = [("gpu", v.gpu), ("cpu", v.cpu), ("capped", v.capped), ("mixed", v.mixed)]
+            .into_iter()
+            .max_by_key(|(_, n)| *n)
+            .map(|(k, _)| k);
+    }
+    v
+}
+
+fn parse_tags(text: Option<String>) -> Vec<String> {
+    text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetail, String> {
+    let session = conn
+        .query_row(
+            "SELECT s.id, s.game_id, g.name, g.store, g.cover_path, g.hero_path, g.art_checked_at,
+                    s.started_at, s.ended_at, s.state, s.exe_name,
+                    s.frames_presented, s.frames_displayed, s.frames_generated,
+                    s.avg_fps, s.low_1pct_fps, s.low_01pct_fps, s.p99_frame_ms, s.stutter_count,
+                    s.present_mode, s.present_runtime, s.gpu_name, s.gpu_driver, s.cpu_name, s.capture_status,
+                    s.avg_cpu_busy_ms, s.avg_gpu_time_ms, s.avg_cpu_pct, s.avg_cpu_max_core_pct, s.avg_process_cpu_pct,
+                    s.avg_gpu_pct, s.avg_gpu_clock_mhz, s.max_gpu_temp_c, s.avg_gpu_power_w,
+                    s.max_vram_mb, s.max_ram_mb, s.max_process_ram_mb, s.notes, s.tags
+             FROM sessions s JOIN games g ON g.id = s.game_id WHERE s.id = ?1",
+            [session_id],
+            |r| {
+                Ok(SessionInfo {
+                    id: r.get(0)?,
+                    game_id: r.get(1)?,
+                    game_name: r.get(2)?,
+                    store: r.get(3)?,
+                    cover_path: r.get(4)?,
+                    hero_path: r.get(5)?,
+                    art_version: r.get(6)?,
+                    started_at: r.get(7)?,
+                    ended_at: r.get(8)?,
+                    state: r.get(9)?,
+                    exe_name: r.get(10)?,
+                    frames_presented: r.get(11)?,
+                    frames_displayed: r.get(12)?,
+                    frames_generated: r.get(13)?,
+                    avg_fps: r.get(14)?,
+                    low_1pct_fps: r.get(15)?,
+                    low_01pct_fps: r.get(16)?,
+                    p99_frame_ms: r.get(17)?,
+                    stutter_count: r.get(18)?,
+                    present_mode: r.get(19)?,
+                    present_runtime: r.get(20)?,
+                    gpu_name: r.get(21)?,
+                    gpu_driver: r.get(22)?,
+                    cpu_name: r.get(23)?,
+                    capture_status: r.get(24)?,
+                    avg_cpu_busy_ms: r.get(25)?,
+                    avg_gpu_time_ms: r.get(26)?,
+                    avg_cpu_pct: r.get(27)?,
+                    avg_cpu_max_core_pct: r.get(28)?,
+                    avg_process_cpu_pct: r.get(29)?,
+                    avg_gpu_pct: r.get(30)?,
+                    avg_gpu_clock_mhz: r.get(31)?,
+                    max_gpu_temp_c: r.get(32)?,
+                    avg_gpu_power_w: r.get(33)?,
+                    max_vram_mb: r.get(34)?,
+                    max_ram_mb: r.get(35)?,
+                    max_process_ram_mb: r.get(36)?,
+                    notes: r.get(37)?,
+                    tags: parse_tags(r.get(38)?),
+                })
+            },
+        )
+        .map_err(sql_err("Could not load the session"))?;
+
+    let mut samples = Samples::default();
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT t_ms, fps, displayed_fps, frame_p50_ms, frame_p99_ms, frame_max_ms, stutters,
+                        cpu_pct, cpu_max_core_pct, process_cpu_pct, gpu_pct, gpu_clock_mhz, gpu_temp_c,
+                        gpu_power_w, vram_used_mb, ram_used_mb, process_ram_mb, cpu_busy_ms, gpu_time_ms
+                 FROM samples WHERE session_id = ?1 ORDER BY t_ms",
+            )
+            .map_err(sql_err("Could not read samples"))?;
+        let mut rows = stmt.query([session_id]).map_err(sql_err("Could not read samples"))?;
+        while let Some(r) = rows.next().map_err(sql_err("Could not read samples"))? {
+            let s = &mut samples;
+            s.t.push(r.get::<_, i64>(0).unwrap_or(0) as f64 / 1000.0);
+            s.fps.push(r.get(1).ok().flatten());
+            s.displayed_fps.push(r.get(2).ok().flatten());
+            s.frame_p50_ms.push(r.get(3).ok().flatten());
+            s.frame_p99_ms.push(r.get(4).ok().flatten());
+            s.frame_max_ms.push(r.get(5).ok().flatten());
+            s.stutters.push(r.get(6).ok().flatten());
+            s.cpu_pct.push(r.get(7).ok().flatten());
+            s.cpu_max_core_pct.push(r.get(8).ok().flatten());
+            s.process_cpu_pct.push(r.get(9).ok().flatten());
+            s.gpu_pct.push(r.get(10).ok().flatten());
+            s.gpu_clock_mhz.push(r.get(11).ok().flatten());
+            s.gpu_temp_c.push(r.get(12).ok().flatten());
+            s.gpu_power_w.push(r.get(13).ok().flatten());
+            s.vram_used_mb.push(r.get(14).ok().flatten());
+            s.ram_used_mb.push(r.get(15).ok().flatten());
+            s.process_ram_mb.push(r.get(16).ok().flatten());
+            s.cpu_busy_ms.push(r.get(17).ok().flatten());
+            s.gpu_time_ms.push(r.get(18).ok().flatten());
+        }
+    }
+    samples.limit = (0..samples.t.len())
+        .map(|i| {
+            classify(
+                samples.fps[i],
+                samples.frame_p50_ms[i],
+                samples.gpu_pct[i],
+                samples.cpu_busy_ms[i],
+                samples.gpu_time_ms[i],
+            )
+        })
+        .collect();
+    let verdict = summarize(&samples.limit);
+
+    let histogram = conn
+        .query_row(
+            "SELECT bucket_ms, counts, overflow_count, overflow_sum_ms FROM frame_histograms WHERE session_id = ?1",
+            [session_id],
+            |r| {
+                let blob: Vec<u8> = r.get(1)?;
+                let counts: Vec<u32> = blob.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).take(BUCKETS).collect();
+                Ok(HistogramView { bucket_ms: r.get(0)?, counts, overflow_count: r.get(2)?, overflow_sum_ms: r.get(3)? })
+            },
+        )
+        .optional()
+        .map_err(sql_err("Could not read the histogram"))?;
+
+    let siblings = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, started_at, ended_at - started_at, avg_fps FROM sessions
+                 WHERE game_id = ?1 AND id != ?2 AND ended_at IS NOT NULL AND avg_fps IS NOT NULL
+                 ORDER BY started_at DESC LIMIT 50",
+            )
+            .map_err(sql_err("Could not list sessions"))?;
+        let rows = stmt
+            .query_map(params![session.game_id, session_id], |r| {
+                Ok(Sibling { id: r.get(0)?, started_at: r.get(1)?, duration_ms: r.get(2)?, avg_fps: r.get(3)? })
+            })
+            .map_err(sql_err("Could not list sessions"))?;
+        rows.flatten().collect()
+    };
+
+    Ok(SessionDetail { session, samples, histogram, verdict, siblings })
+}
+
+pub fn set_notes(conn: &Connection, session_id: i64, notes: &str, tags: &[String]) -> Result<(), String> {
+    let notes = notes.trim();
+    let mut clean: Vec<String> = tags.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+    clean.dedup();
+    conn.execute(
+        "UPDATE sessions SET notes = ?2, tags = ?3 WHERE id = ?1",
+        params![
+            session_id,
+            (!notes.is_empty()).then_some(notes),
+            (!clean.is_empty()).then(|| serde_json::to_string(&clean).unwrap_or_default())
+        ],
+    )
+    .map_err(sql_err("Could not save notes"))?;
+    Ok(())
+}
+
+/// Every tag used so far, most used first (for suggestions).
+pub fn all_tags(conn: &Connection) -> Vec<String> {
+    let mut counts: std::collections::HashMap<String, usize> = Default::default();
+    if let Ok(mut stmt) = conn.prepare("SELECT tags FROM sessions WHERE tags IS NOT NULL") {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, Option<String>>(0)) {
+            for tag in rows.flatten().flat_map(parse_tags) {
+                *counts.entry(tag).or_default() += 1;
+            }
+        }
+    }
+    let mut list: Vec<(String, usize)> = counts.into_iter().collect();
+    list.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    list.into_iter().map(|(t, _)| t).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_limits() {
+        // 60 fps (16.7 ms), GPU 99 %: GPU-bound.
+        assert_eq!(classify(Some(60.0), Some(16.7), Some(99.0), Some(6.0), Some(16.0)), Some("gpu"));
+        // GPU at 60 %, CPU work fills the frame: CPU-bound.
+        assert_eq!(classify(Some(90.0), Some(11.1), Some(60.0), Some(10.5), Some(6.0)), Some("cpu"));
+        // 120 fps cap with both mostly idle: capped.
+        assert_eq!(classify(Some(120.0), Some(8.33), Some(55.0), Some(4.0), Some(4.5)), Some("capped"));
+        // Menus / loading: skipped.
+        assert_eq!(classify(Some(2.0), Some(500.0), Some(10.0), None, None), None);
+        assert_eq!(classify(None, None, Some(99.0), None, None), None);
+    }
+
+    #[test]
+    fn verdict_needs_enough_seconds() {
+        let few = vec![Some("gpu"); 5];
+        assert_eq!(summarize(&few).main, None);
+        let mut many = vec![Some("gpu"); 30];
+        many.extend(vec![Some("capped"); 40]);
+        many.push(None);
+        let v = summarize(&many);
+        assert_eq!((v.gpu, v.capped, v.main), (30, 40, Some("capped")));
+    }
+}

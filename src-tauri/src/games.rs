@@ -582,19 +582,27 @@ pub struct SessionRow {
     pub low_1pct_fps: Option<f64>,
     pub stutter_count: Option<i64>,
     pub capture_status: Option<String>,
+    pub tags: Vec<String>,
+    pub has_notes: bool,
 }
 
 pub fn recent_sessions(conn: &Connection, limit: i64) -> Result<Vec<SessionRow>, String> {
+    list_sessions(conn, None, limit)
+}
+
+/// Sessions newest first, optionally of one game.
+pub fn list_sessions(conn: &Connection, game_id: Option<i64>, limit: i64) -> Result<Vec<SessionRow>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT s.id, s.game_id, g.name, g.store, s.started_at, s.ended_at, s.state, s.exe_name,
-                    s.avg_fps, s.low_1pct_fps, s.stutter_count, s.capture_status
+                    s.avg_fps, s.low_1pct_fps, s.stutter_count, s.capture_status, s.tags, s.notes
              FROM sessions s JOIN games g ON g.id = s.game_id
+             WHERE ?2 IS NULL OR s.game_id = ?2
              ORDER BY s.started_at DESC LIMIT ?1",
         )
         .map_err(sql_err("Could not list sessions"))?;
     let rows = stmt
-        .query_map([limit], |r| {
+        .query_map(params![limit, game_id], |r| {
             Ok(SessionRow {
                 id: r.get(0)?,
                 game_id: r.get(1)?,
@@ -608,6 +616,11 @@ pub fn recent_sessions(conn: &Connection, limit: i64) -> Result<Vec<SessionRow>,
                 low_1pct_fps: r.get(9)?,
                 stutter_count: r.get(10)?,
                 capture_status: r.get(11)?,
+                tags: r
+                    .get::<_, Option<String>>(12)?
+                    .and_then(|t| serde_json::from_str(&t).ok())
+                    .unwrap_or_default(),
+                has_notes: r.get::<_, Option<String>>(13)?.is_some(),
             })
         })
         .map_err(sql_err("Could not list sessions"))?;
