@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, BellRing, CheckCircle2, Database, ExternalLink, FileText, FolderOpen, Code, Loader2, MonitorUp, Pause, Play, ShieldCheck } from "lucide-react";
+import { AlertTriangle, BellRing, CheckCircle2, Database, ExternalLink, FileText, FolderOpen, Code, Loader2, MonitorUp, Pause, Play, ShieldCheck, Thermometer } from "lucide-react";
 
 import { formatWhen } from "../lib/format";
 import {
+  getCpuTempStatus,
   getDataInfo,
   joinPerfLogUsers,
   onEvent,
@@ -13,6 +14,8 @@ import {
   setPaused,
   setRetention,
   setTrayOptions,
+  removeCpuTemp,
+  setupCpuTemp,
   testNotification,
 } from "../services/app";
 import OverlaySettings from "./OverlaySettings";
@@ -112,6 +115,89 @@ export function CaptureRights({ settings, onChanged, title = "Frame capture" }) 
             {busy ? <Loader2 size={15} className="animate-spin" /> : <ShieldCheck size={15} />}
             Allow frame capture
           </button>
+        )}
+        {error && <span className="text-xs" style={{ color: "var(--color-critical)" }}>{error}</span>}
+      </div>
+    </Row>
+  );
+}
+
+const HELPER_PROBLEMS = {
+  "pawnio-missing": "The PawnIO driver is missing. Install it from pawnio.eu, then restart SessionScope.",
+  "module-missing": "The helper's PawnIO module is missing. Set it up again.",
+  unsupported: "This CPU is not supported yet.",
+  "driver-error": "PawnIO refused the request. Your account may not be an administrator.",
+};
+
+export function CpuTemperature() {
+  const [status, setStatus] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    const load = () => getCpuTempStatus().then(setStatus, console.error);
+    load();
+    const timer = setInterval(load, 2000);
+    return () => clearInterval(timer);
+  }, []);
+
+  async function act(fn) {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+      setStatus(await getCpuTempStatus());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!status) return null;
+  const problem = status.setUp && HELPER_PROBLEMS[status.helper];
+  let detail;
+  if (status.cpu === "other") detail = "Not available for this CPU.";
+  else if (!status.pawnioInstalled)
+    detail = "Needs the free PawnIO driver (pawnio.eu), which hardware monitors such as FanControl and LibreHardwareMonitor also use. Install it, then set up here.";
+  else if (!status.setUp)
+    detail =
+      "Reading the CPU sensor needs administrator rights. Setting up asks Windows once, then a small helper starts with SessionScope without prompts.";
+  else if (problem) detail = problem;
+  else if (status.outdated) detail = "SessionScope was updated: set up again to update the helper (one prompt).";
+  else if (status.helper === "ok") detail = "Recorded every second with each session and shown on the overlay.";
+  else detail = "Starting the helper…";
+
+  const button = (label, fn, primary) => (
+    <button
+      onClick={() => act(fn)}
+      disabled={busy}
+      className={
+        primary
+          ? "flex items-center gap-2 rounded-lg bg-[var(--color-accent)] px-3 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50"
+          : "rounded-lg px-2.5 py-1.5 text-xs text-[var(--color-ink-2)] hover:bg-[var(--color-raised)] hover:text-[var(--color-ink)] disabled:opacity-50"
+      }
+    >
+      {primary && (busy ? <Loader2 size={15} className="animate-spin" /> : <ShieldCheck size={15} />)}
+      {label}
+    </button>
+  );
+
+  return (
+    <Row title="CPU temperature" detail={detail}>
+      <div className="flex flex-col items-end gap-1">
+        {status.cpu !== "other" && status.pawnioInstalled && (
+          <div className="flex items-center gap-3">
+            {status.setUp && status.helper === "ok" && status.tempC != null && (
+              <span className="flex items-center gap-1.5 text-sm tabular font-medium">
+                <Thermometer size={15} color="var(--metric-cpu)" />
+                {Math.round(status.tempC)} °C
+              </span>
+            )}
+            {status.setUp && button("Remove", removeCpuTemp, false)}
+            {(!status.setUp || status.outdated || status.helper === "module-missing") &&
+              button(status.setUp ? "Set up again" : "Set up", setupCpuTemp, true)}
+          </div>
         )}
         {error && <span className="text-xs" style={{ color: "var(--color-critical)" }}>{error}</span>}
       </div>
@@ -318,6 +404,7 @@ export default function Settings({ settings, status, onChanged, overlay, onOverl
           </button>
         </Row>
         <CaptureRights settings={settings} onChanged={onChanged} />
+        <CpuTemperature />
         <Row
           title="Notify when a session ends"
           detail="A Windows notification with the average FPS, 1% low and stutters after each session of a minute or more."

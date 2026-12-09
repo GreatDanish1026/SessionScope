@@ -150,6 +150,12 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE sessions ADD COLUMN timeline_pruned INTEGER;
     "#,
+    // 9: CPU temperature (through the elevated sensor helper)
+    r#"
+    ALTER TABLE samples ADD COLUMN cpu_temp_c REAL;
+    ALTER TABLE sessions ADD COLUMN avg_cpu_temp_c REAL;
+    ALTER TABLE sessions ADD COLUMN max_cpu_temp_c REAL;
+    "#,
 ];
 
 const LOADING_MIGRATION: i64 = 7;

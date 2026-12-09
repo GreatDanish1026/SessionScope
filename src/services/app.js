@@ -36,6 +36,9 @@ export const exportSession = (sessionId, path) => invoke("export_session", { ses
 export const exportSessions = (path) => invoke("export_sessions", { path });
 export const setNotifySessionEnd = (enabled) => invoke("set_notify_session_end", { enabled });
 export const testNotification = () => invoke("test_notification");
+export const getCpuTempStatus = () => invoke("get_cpu_temp_status");
+export const setupCpuTemp = () => invoke("setup_cpu_temp");
+export const removeCpuTemp = () => invoke("remove_cpu_temp");
 export const takePendingOpen = () => invoke("take_pending_open");
 export const openTarget = (target) => invoke("open_target", { target });
 export const setRetention = (keepSessionsDays, keepTimelinesDays) =>

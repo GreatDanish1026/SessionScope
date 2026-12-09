@@ -32,6 +32,8 @@ pub struct GpuReading {
 pub struct SystemReading {
     pub cpu_pct: Option<f64>,
     pub cpu_max_core_pct: Option<f64>,
+    /// CPU temperature from the sensor helper (None when it is not set up).
+    pub cpu_temp_c: Option<f64>,
     pub ram_used_mb: Option<f64>,
     pub gpu: GpuReading,
 }
@@ -75,13 +77,14 @@ pub struct Telemetry {
     cores: cpu::Cores,
     processes: std::collections::HashMap<u32, (u64, Instant)>,
     logical_cpus: usize,
+    sensors: crate::sensors::Reader,
 }
 
 impl Telemetry {
     pub fn new() -> Self {
         let cores = cpu::Cores::new();
         let logical_cpus = cores.count().max(1);
-        Telemetry { gpu: nvml::Nvml::load(), cores, processes: Default::default(), logical_cpus }
+        Telemetry { gpu: nvml::Nvml::load(), cores, processes: Default::default(), logical_cpus, sensors: crate::sensors::Reader::new() }
     }
 
     pub fn gpu_name(&self) -> Option<String> {
@@ -104,6 +107,7 @@ impl Telemetry {
         SystemReading {
             cpu_pct,
             cpu_max_core_pct,
+            cpu_temp_c: self.sensors.read().filter(|r| r.age_ms < 3000).and_then(|r| r.cpu_c),
             ram_used_mb: cpu::ram_used_mb(),
             gpu: self.gpu.as_ref().map(|g| g.read()).unwrap_or_default(),
         }

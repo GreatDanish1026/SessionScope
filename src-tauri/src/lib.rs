@@ -15,6 +15,7 @@ mod presentmon;
 mod procs;
 mod retention;
 mod rtss;
+pub mod sensors;
 mod shell;
 mod system;
 mod telemetry;
@@ -387,6 +388,96 @@ fn test_notification(app: tauri::AppHandle) -> CmdResult<()> {
     notify::show(&app, &title, &body, None)
 }
 
+/// CPU temperature: what is set up and what the helper reports.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CpuTempStatus {
+    /// amd | intel | other
+    cpu: &'static str,
+    pawnio_installed: bool,
+    set_up: bool,
+    /// The helper in Program Files is older than this app (setup again).
+    outdated: bool,
+    /// ok | waiting | pawnio-missing | module-missing | unsupported | driver-error
+    helper: &'static str,
+    temp_c: Option<f64>,
+}
+
+fn exe_dir() -> CmdResult<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+        .ok_or_else(|| "Could not find SessionScope's folder".to_string())
+}
+
+#[tauri::command]
+fn get_cpu_temp_status() -> CpuTempStatus {
+    use sensors::{Cpu, HelperStatus};
+    let installed = sensors::installed_version();
+    let reading = sensors::Reader::new().read();
+    CpuTempStatus {
+        cpu: match sensors::detect_cpu() {
+            Cpu::AmdZen { .. } => "amd",
+            Cpu::Intel => "intel",
+            Cpu::Other => "other",
+        },
+        pawnio_installed: sensors::pawnio_installed(),
+        set_up: installed.is_some(),
+        outdated: installed.as_deref().is_some_and(|v| v != env!("CARGO_PKG_VERSION")),
+        helper: match reading.as_ref().map(|r| r.status) {
+            None => "waiting",
+            Some(HelperStatus::Ok) => "ok",
+            Some(HelperStatus::PawnIoMissing) => "pawnio-missing",
+            Some(HelperStatus::ModuleMissing) => "module-missing",
+            Some(HelperStatus::UnsupportedCpu) => "unsupported",
+            Some(HelperStatus::DriverError) => "driver-error",
+        },
+        temp_c: reading.and_then(|r| r.cpu_c),
+    }
+}
+
+/// One Windows (UAC) prompt: copies the helper into Program Files and
+/// registers its task, then starts it.
+#[tauri::command]
+async fn setup_cpu_temp(state: tauri::State<'_, AppState>) -> CmdResult<()> {
+    let dir = exe_dir()?;
+    let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
+        (Ok(d), Ok(u)) => format!("{d}\\{u}"),
+        (_, Ok(u)) => u,
+        _ => return Err("Could not tell who is signed in".into()),
+    };
+    let args = format!(
+        "--install --source \"{}\" --user \"{}\" --version {}",
+        dir.display(),
+        user,
+        env!("CARGO_PKG_VERSION")
+    );
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        sensors::run_elevated(&dir, &args)?;
+        sensors::start_helper()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match &result {
+        Ok(()) => state.log.line("CPU temperature helper set up"),
+        Err(e) => state.log.line(format!("CPU temperature setup failed: {e}")),
+    }
+    result
+}
+
+/// One Windows (UAC) prompt: removes the task and the Program Files copy.
+#[tauri::command]
+async fn remove_cpu_temp(state: tauri::State<'_, AppState>) -> CmdResult<()> {
+    let dir = exe_dir()?;
+    let result = tauri::async_runtime::spawn_blocking(move || sensors::run_elevated(&dir, "--uninstall"))
+        .await
+        .map_err(|e| e.to_string())?;
+    if result.is_ok() {
+        state.log.line("CPU temperature helper removed");
+    }
+    result
+}
+
 /// A session a clicked notification asked to open before the window loaded.
 #[tauri::command]
 fn take_pending_open() -> Option<i64> {
@@ -570,6 +661,14 @@ pub fn run() {
             if let Err(e) = notify::register(app.handle(), &data_dir) {
                 log.line(e);
             }
+            sensors::hold_app_mutex();
+            match sensors::installed_version() {
+                None => log.line("CPU temperature: not set up"),
+                Some(v) => match sensors::start_helper() {
+                    Ok(()) => log.line(format!("CPU temperature: helper {v} started")),
+                    Err(e) => log.line(format!("CPU temperature: {e}")),
+                },
+            }
             app.manage(AppState { db: Mutex::new(conn), db_path, data_dir, log });
 
             shell::create_tray(app.handle(), settings)?;
@@ -634,6 +733,9 @@ pub fn run() {
             set_notify_session_end,
             test_notification,
             take_pending_open,
+            get_cpu_temp_status,
+            setup_cpu_temp,
+            remove_cpu_temp,
             export_session,
             export_sessions,
             open_target,

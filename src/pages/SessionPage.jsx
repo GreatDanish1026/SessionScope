@@ -176,7 +176,12 @@ function Timeline({ detail, compare }) {
         { label: "CPU total", color: "var(--metric-cpu)", values: a(s.cpuPct), unit: "%", fill: true },
         { label: "Busiest core", color: "var(--metric-cpu)", values: a(s.cpuMaxCorePct), unit: "%", width: 1, dash: [4, 3] },
       ],
-      temp: [{ label: "GPU temperature", color: "var(--metric-temp)", values: a(s.gpuTempC), unit: "°C" }],
+      temp: [
+        { label: "GPU", color: "var(--metric-temp)", values: a(s.gpuTempC), unit: "°C" },
+        ...((s.cpuTempC ?? []).some((v) => v != null)
+          ? [{ label: "CPU", color: "var(--metric-cpu)", values: a(s.cpuTempC), unit: "°C", dash: [4, 3] }]
+          : []),
+      ],
       memory: [
         { label: "VRAM", color: "var(--metric-vram)", values: a(s.vramUsedMb.map((v) => (v == null ? null : v / 1024))), unit: "GB", digits: 1 },
         { label: "RAM", color: "var(--metric-ram)", values: a(s.ramUsedMb.map((v) => (v == null ? null : v / 1024))), unit: "GB", digits: 1 },
@@ -224,7 +229,7 @@ function Timeline({ detail, compare }) {
       <ChartBlock title="CPU load">
         <UChart x={model.xs} series={model.cpu} syncKey="session" yRange={pct} height={110} shade={model.loading} />
       </ChartBlock>
-      <ChartBlock title="GPU temperature">
+      <ChartBlock title={model.temp.length > 1 ? "Temperature" : "GPU temperature"}>
         <UChart x={model.xs} series={model.temp} syncKey="session" height={110} shade={model.loading} />
       </ChartBlock>
       <ChartBlock title="Memory">
@@ -300,6 +305,9 @@ function Compare({ detail, compare, onPick }) {
         ["Stutters", a.stutterCount, b.stutterCount, false, ""],
         ["GPU load", a.avgGpuPct, b.avgGpuPct, null, "%"],
         ["Max GPU temperature", a.maxGpuTempC, b.maxGpuTempC, false, " °C"],
+        ...(a.maxCpuTempC != null || b.maxCpuTempC != null
+          ? [["Max CPU temperature", a.maxCpuTempC, b.maxCpuTempC, false, " °C"]]
+          : []),
         ["GPU power", a.avgGpuPowerW, b.avgGpuPowerW, false, " W"],
       ]
     : [];
@@ -604,6 +612,7 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
           ["Max GPU temp", s.maxGpuTempC, " °C"],
           ["CPU load", s.avgCpuPct, "%"],
           ["Busiest core", s.avgCpuMaxCorePct, "%"],
+          ...(s.maxCpuTempC != null ? [["CPU temp avg / max", `${num(s.avgCpuTempC)} / ${num(s.maxCpuTempC)}`, " °C"]] : []),
           ["Game CPU", s.avgProcessCpuPct, "%"],
           ["CPU / GPU time per frame", s.avgCpuBusyMs != null ? `${num(s.avgCpuBusyMs, 1)} / ${num(s.avgGpuTimeMs, 1)}` : null, " ms"],
           ["Max VRAM", s.maxVramMb != null ? s.maxVramMb / 1024 : null, " GB", 1],

@@ -305,8 +305,8 @@ pub fn insert_hw_samples(conn: &Connection, session_id: i64, samples: &[crate::t
             .prepare_cached(
                 "INSERT INTO samples (session_id, t_ms, cpu_pct, cpu_max_core_pct, process_cpu_pct,
                      gpu_pct, gpu_clock_mhz, gpu_mem_clock_mhz, gpu_temp_c, gpu_power_w, gpu_fan_pct,
-                     gpu_throttle, vram_used_mb, ram_used_mb, process_ram_mb)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                     gpu_throttle, vram_used_mb, ram_used_mb, process_ram_mb, cpu_temp_c)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                  ON CONFLICT(session_id, t_ms) DO UPDATE SET
                      cpu_pct = excluded.cpu_pct, cpu_max_core_pct = excluded.cpu_max_core_pct,
                      process_cpu_pct = excluded.process_cpu_pct, gpu_pct = excluded.gpu_pct,
@@ -314,7 +314,7 @@ pub fn insert_hw_samples(conn: &Connection, session_id: i64, samples: &[crate::t
                      gpu_temp_c = excluded.gpu_temp_c, gpu_power_w = excluded.gpu_power_w,
                      gpu_fan_pct = excluded.gpu_fan_pct, gpu_throttle = excluded.gpu_throttle,
                      vram_used_mb = excluded.vram_used_mb, ram_used_mb = excluded.ram_used_mb,
-                     process_ram_mb = excluded.process_ram_mb",
+                     process_ram_mb = excluded.process_ram_mb, cpu_temp_c = excluded.cpu_temp_c",
             )
             .map_err(sql_err("Could not save telemetry"))?;
         for s in samples {
@@ -334,7 +334,8 @@ pub fn insert_hw_samples(conn: &Connection, session_id: i64, samples: &[crate::t
                 gpu.throttle.map(|t| t as i64),
                 gpu.vram_used_mb,
                 sys.ram_used_mb,
-                p.ram_mb
+                p.ram_mb,
+                sys.cpu_temp_c
             ])
             .map_err(sql_err("Could not save telemetry"))?;
         }
@@ -349,11 +350,11 @@ pub fn save_hw_summary(conn: &Connection, session_id: i64) -> Result<(), String>
              avg_cpu_pct = a.cpu, avg_cpu_max_core_pct = a.core, avg_process_cpu_pct = a.pcpu,
              avg_gpu_pct = a.gpu, avg_gpu_clock_mhz = a.clock, max_gpu_temp_c = a.temp,
              avg_gpu_power_w = a.power, max_vram_mb = a.vram, max_ram_mb = a.ram,
-             max_process_ram_mb = a.pram
+             max_process_ram_mb = a.pram, avg_cpu_temp_c = a.ctemp, max_cpu_temp_c = a.cmax
          FROM (SELECT AVG(cpu_pct) AS cpu, AVG(cpu_max_core_pct) AS core, AVG(process_cpu_pct) AS pcpu,
                       AVG(gpu_pct) AS gpu, AVG(gpu_clock_mhz) AS clock, MAX(gpu_temp_c) AS temp,
                       AVG(gpu_power_w) AS power, MAX(vram_used_mb) AS vram, MAX(ram_used_mb) AS ram,
-                      MAX(process_ram_mb) AS pram
+                      MAX(process_ram_mb) AS pram, AVG(cpu_temp_c) AS ctemp, MAX(cpu_temp_c) AS cmax
                FROM samples WHERE session_id = ?1) AS a
          WHERE id = ?1",
         params![session_id],
@@ -487,6 +488,7 @@ pub struct GameSession {
     pub avg_gpu_power_w: Option<f64>,
     pub avg_cpu_pct: Option<f64>,
     pub max_vram_mb: Option<f64>,
+    pub max_cpu_temp_c: Option<f64>,
 }
 
 /// Sessions shorter than this are left out of best / worst (menus, crashes).
@@ -515,7 +517,7 @@ pub fn game_detail(conn: &Connection, game_id: i64) -> Result<GameDetail, String
         .prepare(
             "SELECT id, started_at, ended_at, state, avg_fps, low_1pct_fps, low_01pct_fps, p99_frame_ms,
                     stutter_count, present_mode, frames_generated, gpu_name, capture_status,
-                    avg_gpu_pct, max_gpu_temp_c, avg_gpu_power_w, avg_cpu_pct, max_vram_mb
+                    avg_gpu_pct, max_gpu_temp_c, avg_gpu_power_w, avg_cpu_pct, max_vram_mb, max_cpu_temp_c
              FROM sessions WHERE game_id = ?1 AND ended_at IS NOT NULL
              ORDER BY started_at DESC",
         )
@@ -544,6 +546,7 @@ pub fn game_detail(conn: &Connection, game_id: i64) -> Result<GameDetail, String
                 avg_gpu_power_w: r.get(15)?,
                 avg_cpu_pct: r.get(16)?,
                 max_vram_mb: r.get(17)?,
+                max_cpu_temp_c: r.get(18)?,
             })
         })
         .map_err(sql_err("Could not list sessions"))?
@@ -761,6 +764,7 @@ mod tests {
             system: SystemReading {
                 cpu_pct: Some(20.0),
                 cpu_max_core_pct: Some(60.0),
+                cpu_temp_c: Some(50.0 + t as f64 / 100.0),
                 ram_used_mb: Some(16000.0),
                 gpu: GpuReading { pct: Some(gpu), temp_c: Some(temp), ..Default::default() },
             },
@@ -799,5 +803,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!((avg_gpu, max_temp, max_pram), (94.0, 70.0, 4000.0));
+        let (avg_cpu_temp, max_cpu_temp): (f64, f64) = conn
+            .query_row("SELECT avg_cpu_temp_c, max_cpu_temp_c FROM sessions WHERE id = ?1", [sid], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((avg_cpu_temp, max_cpu_temp), (55.0, 60.0));
     }
 }

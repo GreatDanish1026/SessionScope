@@ -210,10 +210,23 @@ function FullLayout({ data, s }) {
                 <Unit>%</Unit>
               </span>
               <Bar value={sys.cpuPct} color="#f04f95" />
-              <span className="tabular ml-auto font-semibold text-white">
-                core <span className="text-white">{num(sys.cpuMaxCorePct)}</span>
-                <Unit>%</Unit>
-              </span>
+              {sys.cpuTempC != null ? (
+                <>
+                  <span className="tabular ml-auto font-semibold">
+                    {num(sys.cpuTempC)}
+                    <Unit>°C</Unit>
+                  </span>
+                  <span className="tabular w-12 text-right font-semibold">
+                    {num(sys.cpuMaxCorePct)}
+                    <Unit>%</Unit>
+                  </span>
+                </>
+              ) : (
+                <span className="tabular ml-auto font-semibold text-white">
+                  core <span className="text-white">{num(sys.cpuMaxCorePct)}</span>
+                  <Unit>%</Unit>
+                </span>
+              )}
             </HardwareRow>
           )}
           {s.showMemory && (
@@ -314,6 +327,12 @@ function CompactLayout({ data, s, centered }) {
               {num(sys.cpuPct)}
               <Unit>%</Unit>
             </span>
+            {sys.cpuTempC != null && (
+              <span className="tabular font-semibold">
+                {num(sys.cpuTempC)}
+                <Unit>°C</Unit>
+              </span>
+            )}
           </Segment>
         </>
       )}
@@ -383,6 +402,7 @@ export function sampleData(settings) {
       system: {
         cpuPct: 48,
         cpuMaxCorePct: 77,
+        cpuTempC: 71,
         ramUsedMb: 20580,
         gpu: { pct: 91, tempC: 66, powerW: 312, vramUsedMb: 14630 },
       },
