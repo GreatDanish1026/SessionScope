@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Award, Clock, Gauge, History, TrendingDown, Zap } from "lucide-react";
+import { ArrowLeft, Award, Clock, Gauge, History, Play, TrendingDown, Zap } from "lucide-react";
+
+import EmptyState from "../components/EmptyState";
 
 import GameCover, { artUrl } from "../components/GameCover";
 import PlaytimeBars from "../components/PlaytimeBars";
@@ -15,12 +17,15 @@ const longDate = (ms) =>
   new Date(ms).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
 function Hero({ game }) {
-  const hero = artUrl(game.heroPath, game.artVersion);
-  const logo = artUrl(game.logoPath, game.artVersion);
+  // A store's art path can point at a file that is not there: fall back.
+  const [failed, setFailed] = useState({});
+  const hero = failed.hero ? null : artUrl(game.heroPath, game.artVersion);
+  const logo = failed.logo ? null : artUrl(game.logoPath, game.artVersion);
+  const fail = (key) => () => setFailed((f) => ({ ...f, [key]: true }));
   return (
     <div className="relative -mx-10 -mt-8 mb-2 h-72 overflow-hidden">
       {hero ? (
-        <img src={hero} alt="" className="absolute inset-0 h-full w-full object-cover object-top" />
+        <img src={hero} alt="" onError={fail("hero")} className="absolute inset-0 h-full w-full object-cover object-top" />
       ) : (
         <div
           className="absolute inset-0"
@@ -36,6 +41,7 @@ function Hero({ game }) {
         <img
           src={logo}
           alt=""
+          onError={fail("logo")}
           className="absolute right-12 top-10 max-h-28 max-w-[20rem] object-contain drop-shadow-[0_4px_20px_rgb(0_0_0/0.7)]"
         />
       )}
@@ -200,9 +206,11 @@ export default function GamePage({ gameId, live, onBack, onOpenSession }) {
       </div>
 
       {!sessions.length ? (
-        <div className="card px-6 py-10 text-center text-sm text-[var(--color-ink-2)]">
-          No sessions yet. Play {game.name} and SessionScope logs it automatically.
-        </div>
+        <EmptyState
+          icon={Play}
+          title="Not played yet"
+          text={`Launch ${game.name} and SessionScope logs it automatically: play time, FPS, lows, stutters and trends across sessions appear here.`}
+        />
       ) : (
         <>
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-6">

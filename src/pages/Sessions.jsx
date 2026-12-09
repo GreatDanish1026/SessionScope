@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { NotebookPen, Search, ShieldAlert, Tag } from "lucide-react";
+import { History, NotebookPen, Search, SearchX, ShieldAlert, Tag } from "lucide-react";
+
+import EmptyState, { EmptyAction } from "../components/EmptyState";
 
 import GameCover from "../components/GameCover";
 import { formatDuration, formatWhen } from "../lib/format";
@@ -8,7 +10,7 @@ import { listSessions, onEvent } from "../services/app";
 const num = (v) => (v == null ? "—" : v.toLocaleString(undefined, { maximumFractionDigits: 0 }));
 
 export default function Sessions({ games, onOpen }) {
-  const [sessions, setSessions] = useState([]);
+  const [sessions, setSessions] = useState(null);
   const [gameId, setGameId] = useState("");
   const [query, setQuery] = useState("");
 
@@ -21,7 +23,22 @@ export default function Sessions({ games, onOpen }) {
   const byId = useMemo(() => Object.fromEntries(games.map((g) => [g.id, g])), [games]);
   const played = games.filter((g) => g.sessionCount > 0).sort((a, b) => a.name.localeCompare(b.name));
   const q = query.trim().toLowerCase();
-  const visible = sessions.filter(
+  if (sessions && !sessions.length && !gameId) {
+    return (
+      <div className="mx-auto flex max-w-5xl flex-col gap-6">
+        <header>
+          <h1 className="text-2xl font-semibold tracking-tight">Sessions</h1>
+        </header>
+        <EmptyState
+          icon={History}
+          color="var(--color-series-7)"
+          title="Nothing logged yet"
+          text="Every time you play, SessionScope keeps a session: how long, how smooth, and what held the frame rate back. Start a game and it shows up here when you quit."
+        />
+      </div>
+    );
+  }
+  const visible = (sessions ?? []).filter(
     (s) => !q || s.gameName.toLowerCase().includes(q) || s.tags.some((t) => t.toLowerCase().includes(q)),
   );
   const totalMs = visible.reduce((sum, s) => sum + ((s.endedAt ?? s.startedAt) - s.startedAt), 0);
@@ -110,7 +127,25 @@ export default function Sessions({ games, onOpen }) {
               </button>
             );
           })}
-          {!visible.length && <div className="py-6 text-sm text-[var(--color-ink-2)]">No sessions match.</div>}
+          {sessions && !visible.length && (
+            <EmptyState
+              compact
+              icon={SearchX}
+              color="var(--color-ink-2)"
+              title="No sessions match"
+              text={q ? `Nothing found for "${query.trim()}".` : "No sessions for this game."}
+              action={
+                <EmptyAction
+                  onClick={() => {
+                    setQuery("");
+                    setGameId("");
+                  }}
+                >
+                  Show all sessions
+                </EmptyAction>
+              }
+            />
+          )}
         </div>
       </section>
     </div>

@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Eye, EyeOff, FolderPlus, LayoutGrid, List, RefreshCw, Search, X } from "lucide-react";
+import { Eye, EyeOff, FolderPlus, Gamepad2, LayoutGrid, List, RefreshCw, Search, SearchX, X } from "lucide-react";
+
+import EmptyState, { EmptyAction } from "../components/EmptyState";
 
 import GameCover from "../components/GameCover";
 import StoreBadge, { STORES } from "../components/StoreBadge";
@@ -152,6 +154,36 @@ export default function Games({ games, folders, scanInfo, onChanged, onOpen, liv
     }
   }
 
+  const clearFilters = () => {
+    setQuery("");
+    setStore("all");
+    setShowIgnored(true);
+  };
+  const NoMatch = () =>
+    games.length ? (
+      <EmptyState
+        compact
+        icon={SearchX}
+        color="var(--color-ink-2)"
+        title="No games match"
+        text={query.trim() ? `Nothing found for "${query.trim()}".` : "Nothing in this view."}
+        action={<EmptyAction onClick={clearFilters}>Show all games</EmptyAction>}
+      />
+    ) : (
+      <EmptyState
+        compact
+        icon={Gamepad2}
+        color="var(--color-series-1)"
+        title={scanInfo ? "No installed games found" : "Looking for games…"}
+        text={
+          scanInfo
+            ? "SessionScope checks Steam, Epic, GOG, EA, Ubisoft and Xbox. Games from anywhere else are found once you add their folder below, or simply when they run."
+            : "Checking Steam, Epic, GOG, EA, Ubisoft and Xbox."
+        }
+        action={scanInfo ? <EmptyAction onClick={rescan}>Scan again</EmptyAction> : undefined}
+      />
+    );
+
   async function rescan() {
     setScanning(true);
     await rescanLibrary();
@@ -257,7 +289,7 @@ export default function Games({ games, folders, scanInfo, onChanged, onOpen, liv
             ))}
           </div>
         )}
-        {view === "grid" && !visible.length && <div className="px-2 py-6 text-sm text-[var(--color-ink-2)]">No games match.</div>}
+        {!visible.length && <NoMatch />}
 
         {view === "list" && <div className="mt-4">
           <div className="grid grid-cols-[1fr_7rem_6rem_7rem_8rem_4rem] gap-3 border-b border-[var(--color-hairline)] px-2 pb-2 text-xs text-[var(--color-ink-3)]">
@@ -302,7 +334,6 @@ export default function Games({ games, folders, scanInfo, onChanged, onOpen, liv
               </button>
             </div>
           ))}
-          {!visible.length && <div className="px-2 py-6 text-sm text-[var(--color-ink-2)]">No games match.</div>}
         </div>}
       </section>
 

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  History,
   Activity,
   AlertTriangle,
   CheckCircle2,
@@ -13,6 +14,7 @@ import {
   XCircle,
 } from "lucide-react";
 
+import EmptyState from "../components/EmptyState";
 import Sparkline from "../components/Sparkline";
 import StoreBadge from "../components/StoreBadge";
 import { formatClock, formatDuration, formatTime, formatWhen } from "../lib/format";
@@ -258,7 +260,15 @@ function StatTile({ icon: Icon, color, label, value }) {
 
 function RecentSessions({ sessions, onOpenSession }) {
   if (!sessions.length) {
-    return <div className="px-1 py-6 text-sm text-[var(--color-ink-2)]">Sessions appear here after you play.</div>;
+    return (
+      <EmptyState
+        compact
+        icon={History}
+        color="var(--color-series-7)"
+        title="No sessions yet"
+        text="Start any game and play for a minute. When you quit, the session lands here with its FPS, lows, stutters and a full timeline."
+      />
+    );
   }
   return (
     <div className="flex flex-col">

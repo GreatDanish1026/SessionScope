@@ -176,6 +176,8 @@ Session-end notification, CSV / JSON export, data retention setting, delete sess
 
 *Built — first-run setup (2026-12-09):* a fresh install opens a one-page setup instead of the app: games found per store, frame capture rights (join Performance Log Users), overlay on/off + hotkey, Start with Windows (in the tray by default). Every step is optional; "Start using SessionScope" sets `app_settings.setupDone` and it never shows again. Databases that already hold sessions are marked done on load, so existing users never see it. `SESSIONSCOPE_DATA_DIR` points the app at another data folder (used to test a clean install). *Checked:* empty data folder → setup with 25 games found; finish → Home; restart → Home; the real data folder skips it.
 
+*Built — empty states (2026-12-09):* shared EmptyState component (tinted icon, title, one line, optional action). Home recent sessions, Sessions page (no sessions at all: whole page; filtered: "Show all sessions"), Games (no match: "Show all games"; none found: scan again + library folder hint), game page "Not played yet". Game page banner falls back to the gradient when a store art path points at a missing file (was a broken-image icon on fresh installs).
+
 Installer: per-user NSIS (no admin prompt), WebView2 bootstrapper, uninstaller asks whether to keep the database; version 1.0.0 in package.json, Cargo.toml and tauri.conf.json.
 
 Later (v1.x / v2): elevated service + unelevated UI split, LibreHardwareMonitor bridge for CPU temps, AMD/Intel GPU telemetry, GameAtlas integration reading the DB.
