@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, Award, Clock, Gauge, History, Play, TrendingDown, Zap } from "lucide-react";
 
+import ConfirmDialog, { DeleteButton } from "../components/ConfirmDialog";
 import EmptyState from "../components/EmptyState";
 
 import GameCover, { artUrl } from "../components/GameCover";
@@ -8,7 +9,7 @@ import PlaytimeBars from "../components/PlaytimeBars";
 import StoreBadge from "../components/StoreBadge";
 import TrendChart from "../components/TrendChart";
 import { formatDuration, formatWhen } from "../lib/format";
-import { getGameDetail, onEvent } from "../services/app";
+import { deleteGameHistory, getGameDetail, onEvent } from "../services/app";
 
 const num = (v, d = 0) =>
   v == null ? "—" : v.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -154,6 +155,7 @@ function SessionTable({ detail, onOpen }) {
 export default function GamePage({ gameId, live, onBack, onOpenSession }) {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState(null);
+  const [confirming, setConfirming] = useState(false);
 
   useEffect(() => {
     const load = () => getGameDetail(gameId).then(setDetail, (e) => setError(String(e)));
@@ -203,7 +205,19 @@ export default function GamePage({ gameId, live, onBack, onOpenSession }) {
             {detail.firstPlayed && <span>· first logged {shortDate(detail.firstPlayed)}</span>}
           </div>
         </div>
+        {sessions.length > 0 && (
+          <DeleteButton label="Delete play history" onClick={() => setConfirming(true)} />
+        )}
       </div>
+      {confirming && (
+        <ConfirmDialog
+          title={`Delete all ${game.name} sessions?`}
+          text={`${sessions.length} session${sessions.length === 1 ? "" : "s"}, ${formatDuration(game.totalMs)} played. Stats, timelines, notes and tags are removed for good. The game stays in your library and new sessions are still logged.${playing ? " The running session is kept." : ""}`}
+          confirmLabel="Delete history"
+          onConfirm={() => deleteGameHistory(game.id)}
+          onClose={() => setConfirming(false)}
+        />
+      )}
 
       {!sessions.length ? (
         <EmptyState

@@ -53,6 +53,8 @@ pub struct SessionInfo {
     pub max_ram_mb: Option<f64>,
     pub max_process_ram_mb: Option<f64>,
     pub loading_ms: Option<i64>,
+    /// The per-second timeline was removed by data retention.
+    pub timeline_pruned: bool,
     pub notes: Option<String>,
     pub tags: Vec<String>,
 }
@@ -188,7 +190,8 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
                     s.present_mode, s.present_runtime, s.gpu_name, s.gpu_driver, s.cpu_name, s.capture_status,
                     s.avg_cpu_busy_ms, s.avg_gpu_time_ms, s.avg_cpu_pct, s.avg_cpu_max_core_pct, s.avg_process_cpu_pct,
                     s.avg_gpu_pct, s.avg_gpu_clock_mhz, s.max_gpu_temp_c, s.avg_gpu_power_w,
-                    s.max_vram_mb, s.max_ram_mb, s.max_process_ram_mb, s.notes, s.tags, s.loading_ms
+                    s.max_vram_mb, s.max_ram_mb, s.max_process_ram_mb, s.notes, s.tags, s.loading_ms,
+                    COALESCE(s.timeline_pruned, 0)
              FROM sessions s JOIN games g ON g.id = s.game_id WHERE s.id = ?1",
             [session_id],
             |r| {
@@ -233,6 +236,7 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
                     notes: r.get(37)?,
                     tags: parse_tags(r.get(38)?),
                     loading_ms: r.get(39)?,
+                    timeline_pruned: r.get::<_, i64>(40)? != 0,
                 })
             },
         )

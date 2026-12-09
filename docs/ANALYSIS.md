@@ -179,6 +179,8 @@ Session-end notification, CSV / JSON export, data retention setting, delete sess
 
 *Built — empty states (2026-12-09):* shared EmptyState component (tinted icon, title, one line, optional action). Home recent sessions, Sessions page (no sessions at all: whole page; filtered: "Show all sessions"), Games (no match: "Show all games"; none found: scan again + library folder hint), game page "Not played yet". Game page banner falls back to the gradient when a store art path points at a missing file (was a broken-image icon on fresh installs).
 
+*Built — delete + retention (2026-12-09):* "Delete session" on the session page and "Delete play history" on a game page, both behind an in-app confirmation naming what goes; a running session is refused, the game stays in the library. Settings → Data shows the database size and session count and has two limits: keep sessions (forever … 1 month) and keep detailed timelines (per-second samples dropped, summary + histogram kept, `sessions.timeline_pruned`, migration 8; never longer than sessions). Applied when changed, a minute after start and every 6 h; VACUUM after anything is removed. A pruned session page says so instead of showing empty charts. *Checked* on a copy of the real database (made and run outside the agent sandbox): 3-month timelines pruned the aged session (254 → 143 KB), session delete and game history delete worked, 3 new tests.
+
 Installer: per-user NSIS (no admin prompt), WebView2 bootstrapper, uninstaller asks whether to keep the database; version 1.0.0 in package.json, Cargo.toml and tauri.conf.json.
 
 Later (v1.x / v2): elevated service + unelevated UI split, AMD/Intel GPU telemetry, GameAtlas integration reading the DB.

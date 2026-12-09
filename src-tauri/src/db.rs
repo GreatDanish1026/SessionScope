@@ -146,6 +146,10 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE samples ADD COLUMN loading INTEGER;
     ALTER TABLE sessions ADD COLUMN loading_ms INTEGER;
     "#,
+    // 8: data retention (per-second timeline removed, summary kept)
+    r#"
+    ALTER TABLE sessions ADD COLUMN timeline_pruned INTEGER;
+    "#,
 ];
 
 const LOADING_MIGRATION: i64 = 7;

@@ -29,6 +29,11 @@ export const allSessionTags = () => invoke("all_session_tags");
 export const getGameDetail = (gameId) => invoke("get_game_detail", { gameId });
 export const setFetchArt = (enabled) => invoke("set_fetch_art", { enabled });
 export const finishSetup = () => invoke("finish_setup");
+export const deleteSession = (sessionId) => invoke("delete_session", { sessionId });
+export const deleteGameHistory = (gameId) => invoke("delete_game_history", { gameId });
+export const getDataInfo = () => invoke("get_data_info");
+export const setRetention = (keepSessionsDays, keepTimelinesDays) =>
+  invoke("set_retention", { keepSessionsDays, keepTimelinesDays });
 
 export const getOverlaySettings = () => invoke("get_overlay_settings");
 export const setOverlaySettings = (settings) => invoke("set_overlay_settings", { settings });

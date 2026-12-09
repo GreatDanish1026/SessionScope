@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Cpu, Gauge, Layers, MonitorPlay, Save, Tag, Timer, TrendingDown, X, Zap } from "lucide-react";
+import { ArrowLeft, Archive, Cpu, Gauge, Layers, MonitorPlay, Save, Tag, Timer, TrendingDown, X, Zap } from "lucide-react";
 
+import ConfirmDialog, { DeleteButton } from "../components/ConfirmDialog";
 import FrameHistogram from "../components/FrameHistogram";
 import GameCover from "../components/GameCover";
 import StoreBadge from "../components/StoreBadge";
 import UChart, { AXIS_SIZE, formatClock } from "../components/UChart";
 import { formatDuration } from "../lib/format";
-import { allSessionTags, getSessionDetail, setSessionNotes } from "../services/app";
+import { allSessionTags, deleteSession, getSessionDetail, setSessionNotes } from "../services/app";
 
 const num = (v, d = 0) =>
   v == null ? "—" : v.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -454,6 +455,7 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
   const [compareId, setCompareId] = useState(null);
   const [compare, setCompare] = useState(null);
   const [error, setError] = useState(null);
+  const [confirming, setConfirming] = useState(false);
 
   useEffect(() => {
     getSessionDetail(sessionId).then(setDetail, (e) => setError(String(e)));
@@ -493,7 +495,22 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
             {[s.gpuName, s.gpuDriver && `driver ${s.gpuDriver}`, s.cpuName, s.presentRuntime, s.presentMode].filter(Boolean).join(" · ")}
           </div>
         </div>
+        <DeleteButton
+          label="Delete session"
+          disabled={s.endedAt == null}
+          title={s.endedAt == null ? "A running session can be deleted once the game closes" : undefined}
+          onClick={() => setConfirming(true)}
+        />
       </header>
+      {confirming && (
+        <ConfirmDialog
+          title="Delete this session?"
+          text={`${s.gameName}, ${longDate(s.startedAt)} (${formatDuration(durationMs)}). Its stats, timeline, notes and tags are removed for good.`}
+          confirmLabel="Delete session"
+          onConfirm={() => deleteSession(s.id).then(onBack)}
+          onClose={() => setConfirming(false)}
+        />
+      )}
 
       {s.avgFps == null ? (
         <section className="card px-6 py-8 text-sm text-[var(--color-ink-2)]">
@@ -541,8 +558,20 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
         </div>
       )}
 
-      <Verdict verdict={detail.verdict} />
-      <Timeline detail={detail} compare={compare} />
+      {s.timelinePruned ? (
+        <section className="card flex items-center gap-4 px-6 py-5">
+          <Archive size={20} color="var(--color-ink-2)" />
+          <div className="text-sm text-[var(--color-ink-2)]">
+            <span className="font-medium text-[var(--color-ink)]">Timeline removed by data retention.</span> The summary
+            above and the frame-time distribution are kept; per-second charts are gone. Retention is set in Settings.
+          </div>
+        </section>
+      ) : (
+        <>
+          <Verdict verdict={detail.verdict} />
+          <Timeline detail={detail} compare={compare} />
+        </>
+      )}
 
       <div className="grid items-start gap-6 xl:grid-cols-2">
         {detail.histogram && (
@@ -555,7 +584,7 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
             <FrameHistogram histogram={detail.histogram} compare={compare?.histogram} />
           </section>
         )}
-        <WorstMoments samples={detail.samples} />
+        {!s.timelinePruned && <WorstMoments samples={detail.samples} />}
       </div>
 
       <Compare detail={detail} compare={compare} onPick={setCompareId} />

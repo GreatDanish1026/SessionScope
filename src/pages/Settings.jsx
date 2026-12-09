@@ -1,7 +1,8 @@
-import { useState } from "react";
-import { AlertTriangle, CheckCircle2, Loader2, MonitorUp, Pause, Play, ShieldCheck } from "lucide-react";
+import { useEffect, useState } from "react";
+import { AlertTriangle, CheckCircle2, Database, Loader2, MonitorUp, Pause, Play, ShieldCheck } from "lucide-react";
 
-import { joinPerfLogUsers, setAutostart, setFetchArt, setPaused, setTrayOptions } from "../services/app";
+import { formatWhen } from "../lib/format";
+import { getDataInfo, joinPerfLogUsers, onEvent, setAutostart, setFetchArt, setPaused, setRetention, setTrayOptions } from "../services/app";
 import OverlaySettings from "./OverlaySettings";
 
 export function Toggle({ checked, onChange, disabled }) {
@@ -106,6 +107,82 @@ export function CaptureRights({ settings, onChanged, title = "Frame capture" }) 
   );
 }
 
+const KEEP_OPTIONS = [
+  [null, "Forever"],
+  [730, "2 years"],
+  [365, "1 year"],
+  [180, "6 months"],
+  [90, "3 months"],
+  [30, "1 month"],
+];
+
+function KeepSelect({ value, onChange, max }) {
+  return (
+    <select
+      value={value ?? ""}
+      onChange={(e) => onChange(e.target.value === "" ? null : Number(e.target.value))}
+      className="w-32 rounded-lg bg-[var(--color-raised)] px-3 py-2 text-sm outline-none"
+    >
+      {KEEP_OPTIONS.filter(([d]) => max == null || (d != null && d <= max)).map(([d, label]) => (
+        <option key={label} value={d ?? ""}>
+          {label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function formatBytes(n) {
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`;
+  if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
+function DataSection({ settings, run }) {
+  const [info, setInfo] = useState(null);
+  useEffect(() => {
+    const load = () => getDataInfo().then(setInfo, console.error);
+    load();
+    return onEvent("sessions-changed", load);
+  }, []);
+  const keepS = settings.keepSessionsDays ?? null;
+  const keepT = settings.keepTimelinesDays ?? null;
+  // Timelines never outlive their session.
+  const save = (s, t) => run(setRetention(s, s != null && (t == null || t > s) ? s : t));
+
+  return (
+    <Section title="Data">
+      <Row
+        title="Database"
+        detail={
+          info
+            ? `${info.sessions.toLocaleString()} session${info.sessions === 1 ? "" : "s"}${
+                info.oldestSession ? ` since ${formatWhen(info.oldestSession)}` : ""
+              } · stored on this PC only`
+            : "…"
+        }
+      >
+        <span className="flex items-center gap-2 text-sm tabular text-[var(--color-ink-2)]">
+          <Database size={15} color="var(--color-accent)" />
+          {info ? formatBytes(info.databaseBytes) : ""}
+        </span>
+      </Row>
+      <Row
+        title="Keep sessions"
+        detail="Older sessions are deleted, stats and all. Runs at start and every few hours."
+      >
+        <KeepSelect value={keepS} onChange={(d) => save(d, keepT)} />
+      </Row>
+      <Row
+        title="Keep detailed timelines"
+        detail="The per-second charts take most of the space. Past this age only a session's summary is kept, so game trends still work."
+      >
+        <KeepSelect value={keepS != null && (keepT == null || keepT > keepS) ? keepS : keepT} max={keepS} onChange={(d) => save(keepS, d)} />
+      </Row>
+    </Section>
+  );
+}
+
 export default function Settings({ settings, status, onChanged, overlay, onOverlayChanged }) {
   const [error, setError] = useState(null);
   if (!settings) return null;
@@ -182,6 +259,8 @@ export default function Settings({ settings, status, onChanged, overlay, onOverl
           <Toggle checked={settings.fetchArt} onChange={(on) => run(setFetchArt(on))} />
         </Row>
       </Section>
+
+      <DataSection settings={settings} run={run} />
 
       <Section title="Window">
         <Row

@@ -31,6 +31,11 @@ pub struct AppSettings {
     pub fetch_art: bool,
     /// The first-run setup page was finished (or skipped).
     pub setup_done: bool,
+    /// Delete whole sessions older than this many days (None: keep).
+    pub keep_sessions_days: Option<u32>,
+    /// Drop per-second timelines older than this many days, keeping the
+    /// session summary (None: keep).
+    pub keep_timelines_days: Option<u32>,
 }
 
 impl Default for AppSettings {
@@ -41,6 +46,8 @@ impl Default for AppSettings {
             capture_group_requested: false,
             fetch_art: true,
             setup_done: false,
+            keep_sessions_days: None,
+            keep_timelines_days: None,
         }
     }
 }

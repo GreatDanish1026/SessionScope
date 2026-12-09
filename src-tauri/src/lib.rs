@@ -11,6 +11,7 @@ mod monitor;
 mod overlay;
 mod presentmon;
 mod procs;
+mod retention;
 mod rtss;
 mod shell;
 mod system;
@@ -162,6 +163,8 @@ struct SettingsView {
     capture_group_pending: bool,
     fetch_art: bool,
     setup_done: bool,
+    keep_sessions_days: Option<u32>,
+    keep_timelines_days: Option<u32>,
 }
 
 fn settings_view(app: &tauri::AppHandle) -> SettingsView {
@@ -176,6 +179,8 @@ fn settings_view(app: &tauri::AppHandle) -> SettingsView {
         capture_group_pending: settings.capture_group_requested && rights == "none",
         fetch_art: settings.fetch_art,
         setup_done: settings.setup_done,
+        keep_sessions_days: settings.keep_sessions_days,
+        keep_timelines_days: settings.keep_timelines_days,
     }
 }
 
@@ -270,6 +275,93 @@ fn set_session_notes(
     with_db(&state, |conn| analysis::set_notes(conn, session_id, &notes, &tags))?;
     let _ = app.emit("sessions-changed", ());
     Ok(())
+}
+
+#[tauri::command]
+fn delete_session(app: tauri::AppHandle, state: tauri::State<'_, AppState>, session_id: i64) -> CmdResult<()> {
+    with_db(&state, |conn| retention::delete_session(conn, session_id))?;
+    state.log.line(format!("Session {session_id} deleted"));
+    let _ = app.emit("sessions-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_game_history(app: tauri::AppHandle, state: tauri::State<'_, AppState>, game_id: i64) -> CmdResult<usize> {
+    let n = with_db(&state, |conn| {
+        let n = retention::delete_game_history(conn, game_id)?;
+        retention::compact(conn);
+        Ok(n)
+    })?;
+    state.log.line(format!("Game {game_id}: {n} sessions deleted"));
+    let _ = app.emit("sessions-changed", ());
+    Ok(n)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DataInfo {
+    database_bytes: i64,
+    sessions: i64,
+    oldest_session: Option<i64>,
+    data_dir: String,
+}
+
+#[tauri::command]
+fn get_data_info(state: tauri::State<'_, AppState>) -> CmdResult<DataInfo> {
+    let data_dir = state.data_dir.display().to_string();
+    with_db(&state, |conn| {
+        let (sessions, oldest_session) = retention::session_count_and_oldest(conn);
+        Ok(DataInfo { database_bytes: retention::database_bytes(conn), sessions, oldest_session, data_dir })
+    })
+}
+
+/// Saves the retention limits and applies them right away.
+#[tauri::command]
+fn set_retention(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    keep_sessions_days: Option<u32>,
+    keep_timelines_days: Option<u32>,
+) -> CmdResult<SettingsView> {
+    let shell = app.state::<shell::Shell>();
+    let mut settings = shell.settings();
+    settings.keep_sessions_days = keep_sessions_days;
+    settings.keep_timelines_days = keep_timelines_days;
+    with_db(&state, |conn| shell::save_settings(conn, &settings))?;
+    if let Ok(mut s) = shell.settings.lock() {
+        *s = settings;
+    }
+    state.log.line(format!("Retention: sessions {keep_sessions_days:?} days, timelines {keep_timelines_days:?} days"));
+    run_retention(&app);
+    Ok(settings_view(&app))
+}
+
+/// Applies the retention limits now; compacts the database when it removed
+/// anything.
+fn run_retention(app: &tauri::AppHandle) {
+    let settings = app.state::<shell::Shell>().settings();
+    if settings.keep_sessions_days.is_none() && settings.keep_timelines_days.is_none() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let result = with_db(&state, |conn| {
+        let done = retention::apply(conn, settings.keep_sessions_days, settings.keep_timelines_days, games::now_ms())?;
+        if done.sessions + done.timelines > 0 {
+            retention::compact(conn);
+        }
+        Ok(done)
+    });
+    match result {
+        Ok(done) if done.sessions + done.timelines > 0 => {
+            state.log.line(format!(
+                "Retention removed {} old sessions and {} old timelines",
+                done.sessions, done.timelines
+            ));
+            let _ = app.emit("sessions-changed", ());
+        }
+        Ok(_) => {}
+        Err(e) => state.log.line(format!("Retention failed: {e}")),
+    }
 }
 
 #[tauri::command]
@@ -424,6 +516,17 @@ pub fn run() {
                 let state = app.state::<AppState>();
                 art::init(app.handle(), state.db_path.clone(), state.data_dir.clone(), state.log.clone());
             }
+            {
+                // Data retention: a minute after start, then every six hours.
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    loop {
+                        run_retention(&handle);
+                        std::thread::sleep(std::time::Duration::from_secs(6 * 3600));
+                    }
+                });
+            }
             if !std::env::args().any(|a| a == shell::MINIMIZED_ARG) {
                 shell::show_main(app.handle());
             }
@@ -455,6 +558,10 @@ pub fn run() {
             all_session_tags,
             set_fetch_art,
             finish_setup,
+            delete_session,
+            delete_game_history,
+            get_data_info,
+            set_retention,
         ])
         .build(tauri::generate_context!())
         .expect("error while building SessionScope");
