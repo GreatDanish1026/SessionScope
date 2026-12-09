@@ -2,5 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    // The same exe is the elevated CPU-temperature helper (src/sensors.rs).
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a.starts_with("--sensors-")) {
+        std::process::exit(sessionscope_lib::sensors::cli(&args));
+    }
     sessionscope_lib::run()
 }

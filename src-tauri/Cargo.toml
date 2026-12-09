@@ -1,11 +1,10 @@
 [package]
 name = "sessionscope"
-version = "0.1.0"
+version = "1.0.0"
 description = "Automatic per-session game performance tracking for Windows."
 authors = ["GreatDanish"]
 license = "MIT"
 edition = "2021"
-default-run = "sessionscope"
 
 [lib]
 name = "sessionscope_lib"
@@ -26,6 +25,8 @@ tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-global-shortcut = "2"
 ureq = "3"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"

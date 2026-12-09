@@ -45,14 +45,37 @@ if ($Dev) {
 }
 
 if ($Release) {
-    Invoke-Step 'tauri build' { npx tauri build }
-    Get-ChildItem src-tauri/target/release/bundle -Recurse -Include *.exe | ForEach-Object { Write-Host "Installer: $($_.FullName)" -ForegroundColor Green }
+    # Updates are signed with the key in %USERPROFILE%\.tauri (never in the repo).
+    $keyFile = Join-Path $env:USERPROFILE '.tauri\sessionscope.key'
+    if (-not (Test-Path $keyFile)) { throw "Signing key not found: $keyFile" }
+    $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content $keyFile -Raw).Trim()
+    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ''
+    try {
+        Invoke-Step 'tauri build' { npx tauri build }
+    } finally {
+        Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
+    }
+
+    # release\v<version>: the installer, its signature and latest.json for the updater.
+    $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+    $setup = Get-Item "src-tauri/target/release/bundle/nsis/SessionScope_${version}_x64-setup.exe"
+    $out = New-Item -ItemType Directory -Force "release/v$version"
+    Copy-Item $setup.FullName, "$($setup.FullName).sig" $out -Force
+    $latest = [ordered]@{
+        version   = $version
+        notes     = "SessionScope $version"
+        pub_date  = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        platforms = [ordered]@{
+            'windows-x86_64' = [ordered]@{
+                signature = (Get-Content "$($setup.FullName).sig" -Raw).Trim()
+                url       = "https://github.com/GreatDanish1026/SessionScope/releases/download/v$version/$($setup.Name)"
+            }
+        }
+    }
+    [IO.File]::WriteAllText((Join-Path $out 'latest.json'), ($latest | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
+    Write-Host "Release files: $($out.FullName)" -ForegroundColor Green
     return
 }
 
 Invoke-Step 'tauri build (debug)' { npx tauri build --debug --no-bundle }
-# The CPU temperature helper and its PawnIO modules sit next to the app.
-Invoke-Step 'sensor helper (debug)' { cargo build --manifest-path src-tauri/Cargo.toml --bin sessionscope-sensors }
-New-Item -ItemType Directory -Force src-tauri/target/debug/pawnio | Out-Null
-Copy-Item src-tauri/pawnio/*.bin src-tauri/target/debug/pawnio -Force
 Write-Host "Built: $PSScriptRoot\src-tauri\target\debug\sessionscope.exe" -ForegroundColor Green

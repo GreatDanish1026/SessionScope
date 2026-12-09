@@ -1,10 +1,11 @@
 //! CPU temperature through the PawnIO driver.
 //!
-//! PawnIO only accepts administrators, so the reading happens in a small
-//! helper, `sessionscope-sensors.exe`, run elevated by a scheduled task that
-//! the one-time setup registers (one UAC prompt). Setup copies the helper and
-//! the signed PawnIO modules into Program Files first: an elevated task must
-//! never run a file that an unelevated program could replace.
+//! PawnIO only accepts administrators, so the reading happens in a helper
+//! (SessionScope's own exe started with `--sensors-helper`) run elevated by a
+//! scheduled task that the one-time setup registers (one UAC prompt). Setup
+//! copies the exe (as `sessionscope-sensors.exe`) and the signed PawnIO
+//! modules into Program Files first: an elevated task must never run a file
+//! that an unelevated program could replace.
 //!
 //! The helper publishes readings once a second in a small shared memory
 //! block that the app (unelevated) reads, and exits when SessionScope is no
@@ -532,25 +533,27 @@ fn arg<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
 }
 
-/// Command line of `sessionscope-sensors.exe`:
-/// - no arguments: run as the helper (what the scheduled task starts);
-/// - `--install --source DIR --user NAME --version V --result FILE`: elevated
+/// Helper command lines of SessionScope's exe:
+/// - `--sensors-helper`: run as the helper (what the scheduled task starts);
+/// - `--sensors-install --source DIR --user NAME --result FILE`: elevated
 ///   setup (copy into Program Files, register the task);
-/// - `--uninstall --result FILE`: elevated removal.
+/// - `--sensors-uninstall [--result FILE]`: elevated removal (also run by the
+///   uninstaller).
 pub fn cli(args: &[String]) -> i32 {
     let result_file = arg(args, "--result").map(PathBuf::from);
-    let outcome = if args.iter().any(|a| a == "--install") {
-        match (arg(args, "--source"), arg(args, "--user"), arg(args, "--version")) {
-            (Some(source), Some(user), Some(version)) => install(Path::new(source), user, version),
+    let outcome = match args.first().map(String::as_str) {
+        Some("--sensors-install") => match (arg(args, "--source"), arg(args, "--user")) {
+            (Some(source), Some(user)) => install(Path::new(source), user),
             _ => Err("missing arguments".into()),
+        },
+        Some("--sensors-uninstall") => uninstall(),
+        Some("--sensors-helper") => {
+            #[cfg(windows)]
+            return helper_main();
+            #[cfg(not(windows))]
+            return 1;
         }
-    } else if args.iter().any(|a| a == "--uninstall") {
-        uninstall()
-    } else {
-        #[cfg(windows)]
-        return helper_main();
-        #[cfg(not(windows))]
-        return 1;
+        _ => Err("unknown command".into()),
     };
     let code = if outcome.is_ok() { 0 } else { 1 };
     if let Some(file) = result_file {
@@ -577,7 +580,7 @@ fn stop_running_helpers() {
 
 /// Elevated: copies the helper and modules into Program Files and registers
 /// the scheduled task for `user`.
-fn install(source: &Path, user: &str, version: &str) -> Result<(), String> {
+fn install(source: &Path, user: &str) -> Result<(), String> {
     let dest = installed_dir();
     stop_running_helpers();
     std::fs::create_dir_all(dest.join("pawnio")).map_err(|e| format!("Could not create {}: {e}", dest.display()))?;
@@ -592,7 +595,7 @@ fn install(source: &Path, user: &str, version: &str) -> Result<(), String> {
                 .map_err(|e| format!("Could not copy {}: {e}", path.display()))?;
         }
     }
-    std::fs::write(dest.join("version.txt"), version).map_err(|e| e.to_string())?;
+    std::fs::write(dest.join("version.txt"), PROTOCOL.to_string()).map_err(|e| e.to_string())?;
     // Task Scheduler reads UTF-16 XML.
     let xml_path = dest.join("task.xml");
     let mut bytes = vec![0xFF, 0xFE];
@@ -623,7 +626,9 @@ fn uninstall() -> Result<(), String> {
     Ok(())
 }
 
-/// Version of the helper copy in Program Files, if set up.
+/// Shared-memory protocol of the helper copy in Program Files, if set up. The
+/// copy only needs replacing (one more prompt) when the protocol changes, not
+/// with every app update.
 pub fn installed_version() -> Option<String> {
     let dir = installed_dir();
     if !dir.join(HELPER_EXE).is_file() {
@@ -652,10 +657,8 @@ pub fn run_elevated(source_dir: &Path, args: &str) -> Result<(), String> {
     use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
-    let exe = source_dir.join(HELPER_EXE);
-    if !exe.is_file() {
-        return Err(format!("{} is missing next to SessionScope.", HELPER_EXE));
-    }
+    let _ = source_dir;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let result = std::env::temp_dir().join(format!("sessionscope-sensors-{}.txt", std::process::id()));
     let _ = std::fs::remove_file(&result);
     let params = format!("{args} --result \"{}\"", result.display());
@@ -733,6 +736,7 @@ pub fn task_xml(user: &str, helper: &Path) -> String {
   <Actions Context="Author">
     <Exec>
       <Command>"{helper}"</Command>
+      <Arguments>--sensors-helper</Arguments>
     </Exec>
   </Actions>
 </Task>

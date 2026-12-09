@@ -423,7 +423,7 @@ fn get_cpu_temp_status() -> CpuTempStatus {
         },
         pawnio_installed: sensors::pawnio_installed(),
         set_up: installed.is_some(),
-        outdated: installed.as_deref().is_some_and(|v| v != env!("CARGO_PKG_VERSION")),
+        outdated: installed.as_deref().is_some_and(|v| v != sensors::PROTOCOL.to_string()),
         helper: match reading.as_ref().map(|r| r.status) {
             None => "waiting",
             Some(HelperStatus::Ok) => "ok",
@@ -447,10 +447,9 @@ async fn setup_cpu_temp(state: tauri::State<'_, AppState>) -> CmdResult<()> {
         _ => return Err("Could not tell who is signed in".into()),
     };
     let args = format!(
-        "--install --source \"{}\" --user \"{}\" --version {}",
+        "--sensors-install --source \"{}\" --user \"{}\"",
         dir.display(),
         user,
-        env!("CARGO_PKG_VERSION")
     );
     let result = tauri::async_runtime::spawn_blocking(move || {
         sensors::run_elevated(&dir, &args)?;
@@ -469,7 +468,7 @@ async fn setup_cpu_temp(state: tauri::State<'_, AppState>) -> CmdResult<()> {
 #[tauri::command]
 async fn remove_cpu_temp(state: tauri::State<'_, AppState>) -> CmdResult<()> {
     let dir = exe_dir()?;
-    let result = tauri::async_runtime::spawn_blocking(move || sensors::run_elevated(&dir, "--uninstall"))
+    let result = tauri::async_runtime::spawn_blocking(move || sensors::run_elevated(&dir, "--sensors-uninstall"))
         .await
         .map_err(|e| e.to_string())?;
     if result.is_ok() {
@@ -621,6 +620,8 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {

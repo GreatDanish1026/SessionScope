@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, BellRing, CheckCircle2, Database, ExternalLink, FileText, FolderOpen, Code, Loader2, MonitorUp, Pause, Play, ShieldCheck, Thermometer } from "lucide-react";
+import { AlertTriangle, ArrowUpCircle, BellRing, CheckCircle2, Database, ExternalLink, FileText, FolderOpen, Code, Loader2, MonitorUp, Pause, Play, ShieldCheck, Thermometer } from "lucide-react";
 
 import { formatWhen } from "../lib/format";
 import {
@@ -19,6 +19,7 @@ import {
   testNotification,
 } from "../services/app";
 import OverlaySettings from "./OverlaySettings";
+import { installUpdate } from "../services/updates";
 
 export function Toggle({ checked, onChange, disabled }) {
   return (
@@ -299,9 +300,71 @@ const CREDITS = [
   ["uPlot", "Leon Sorokin", "MIT", "charts"],
   ["React", "Meta", "MIT", "interface"],
   ["Lucide", "Lucide contributors", "ISC", "icons"],
+  ["PawnIO modules", "namazso", "LGPL-2.1", "CPU temperature"],
 ];
 
-function About({ status, onError }) {
+function Updates({ updates, liveCount }) {
+  const { update, checking, lastError, checkedAt, checkNow } = updates;
+  const [progress, setProgress] = useState(null);
+  const [error, setError] = useState(null);
+  const installing = progress != null;
+
+  async function install() {
+    setError(null);
+    setProgress(0);
+    try {
+      await installUpdate(update, setProgress);
+    } catch (e) {
+      setError(String(e));
+      setProgress(null);
+    }
+  }
+
+  let detail;
+  if (installing) detail = progress < 1 ? `Downloading… ${Math.round(progress * 100)}%` : "Installing; SessionScope restarts by itself.";
+  else if (update)
+    detail = liveCount
+      ? `Version ${update.version} is ready. Finish your game first: updating closes SessionScope and ends the session.`
+      : `Version ${update.version} is ready. SessionScope closes, updates and starts again; your data stays.`;
+  else if (lastError) detail = `Could not check: ${lastError}`;
+  else if (checkedAt) detail = `Up to date · checked ${formatWhen(checkedAt)}`;
+  else detail = "Checked automatically while SessionScope runs.";
+
+  return (
+    <div className="flex items-center gap-6 border-b border-[var(--color-hairline)] px-6 py-4">
+      <div className="min-w-0 flex-1">
+        <div className="text-sm font-medium">Updates</div>
+        <div className="mt-0.5 text-xs text-[var(--color-ink-3)]">{detail}</div>
+        {(error || (update?.body && !installing)) && (
+          <div className="mt-1 text-xs" style={{ color: error ? "var(--color-critical)" : "var(--color-ink-2)" }}>
+            {error || update.body}
+          </div>
+        )}
+      </div>
+      {update ? (
+        <button
+          onClick={install}
+          disabled={installing || liveCount > 0}
+          className="flex items-center gap-2 rounded-lg bg-[var(--color-accent)] px-3 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50"
+        >
+          {installing ? <Loader2 size={15} className="animate-spin" /> : <ArrowUpCircle size={15} />}
+          Update to {update.version}
+        </button>
+      ) : (
+        <button
+          onClick={() => checkNow(false)}
+          disabled={checking}
+          className="flex items-center gap-2 rounded-lg bg-[var(--color-raised)] px-3 py-2 text-sm hover:bg-[var(--color-axis)] disabled:opacity-50"
+        >
+          {checking && <Loader2 size={15} className="animate-spin" />}
+          Check for updates
+        </button>
+      )}
+    </div>
+  );
+}
+
+function About({ status, onError, updates, liveCount }) {
   return (
     <section className="card overflow-hidden">
       <div className="flex items-center gap-5 border-b border-[var(--color-hairline)] p-6">
@@ -318,6 +381,7 @@ function About({ status, onError }) {
         </div>
         <LinkButton icon={Code} label="GitHub" target="repo" onError={onError} />
       </div>
+      <Updates updates={updates} liveCount={liveCount} />
       <div className="p-6">
         <div className="flex flex-wrap gap-2">
           <LinkButton icon={FolderOpen} label="Open data folder" target="data" onError={onError} />
@@ -351,15 +415,15 @@ function About({ status, onError }) {
           ))}
         </div>
         <p className="mt-5 text-xs text-[var(--color-ink-3)]">
-          Everything SessionScope records stays on this PC. The only network requests are cover art from Steam's store
-          (game names only), and only while that setting is on.
+          Everything SessionScope records stays on this PC. The only network requests are the update check (GitHub
+          releases) and cover art from Steam's store (game names only, only while that setting is on).
         </p>
       </div>
     </section>
   );
 }
 
-export default function Settings({ settings, status, onChanged, overlay, onOverlayChanged }) {
+export default function Settings({ settings, status, onChanged, overlay, onOverlayChanged, updates, liveCount }) {
   const [error, setError] = useState(null);
   if (!settings) return null;
 
@@ -471,7 +535,7 @@ export default function Settings({ settings, status, onChanged, overlay, onOverl
         </Row>
       </Section>
 
-      {status && <About status={status} onError={setError} />}
+      {status && <About status={status} onError={setError} updates={updates} liveCount={liveCount} />}
     </div>
   );
 }

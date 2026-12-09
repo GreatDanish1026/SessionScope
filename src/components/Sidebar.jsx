@@ -1,4 +1,4 @@
-import { Activity, Gamepad2, History, LayoutDashboard, Settings } from "lucide-react";
+import { Activity, ArrowUpCircle, Gamepad2, History, LayoutDashboard, Settings } from "lucide-react";
 
 export const NAV = [
   { id: "home", label: "Home", icon: LayoutDashboard },
@@ -27,7 +27,7 @@ function Logo() {
   );
 }
 
-export default function Sidebar({ active, onSelect, liveCount, paused }) {
+export default function Sidebar({ active, onSelect, liveCount, paused, update }) {
   return (
     <aside className="flex w-60 shrink-0 flex-col gap-6 border-r border-[var(--color-hairline)] bg-[var(--color-panel)]/80 px-3 py-5">
       <Logo />
@@ -57,7 +57,16 @@ export default function Sidebar({ active, onSelect, liveCount, paused }) {
         })}
       </nav>
 
-      <div className="mt-auto px-2">
+      <div className="mt-auto flex flex-col gap-3 px-2">
+        {update && (
+          <button
+            onClick={() => onSelect("settings")}
+            className="flex items-center gap-2 rounded-lg bg-[var(--color-raised)] px-3 py-2 text-left text-xs font-medium hover:bg-[var(--color-axis)]"
+          >
+            <ArrowUpCircle size={15} color="var(--color-accent)" />
+            Version {update.version} is ready
+          </button>
+        )}
         <div className="flex items-center gap-2 text-xs text-[var(--color-ink-2)]">
           <span
             className={`h-2 w-2 rounded-full ${liveCount && !paused ? "animate-pulse" : ""}`}
