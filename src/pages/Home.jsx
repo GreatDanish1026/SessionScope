@@ -301,16 +301,48 @@ function RecentSessions({ sessions, onOpenSession }) {
   );
 }
 
-function StatusRow({ ok, warn, icon: Icon, title, detail }) {
+/** Frame capture works elevated or through Performance Log Users membership. */
+function CaptureRow({ settings, onOpenSettings }) {
+  const rights = settings.captureRights;
+  const ready = rights !== "none";
+  return (
+    <StatusRow
+      ok={ready}
+      warn={!ready}
+      icon={ready ? ShieldCheck : ShieldAlert}
+      title="Frame capture"
+      warnLabel={settings.captureGroupPending ? "Sign-in needed" : "Setup needed"}
+      detail={
+        rights === "elevated"
+          ? "running as administrator"
+          : rights === "perf-log-users"
+            ? "allowed through Performance Log Users, no administrator rights needed"
+            : settings.captureGroupPending
+              ? "sign out of Windows and back in to finish setup"
+              : "PresentMon needs Performance Log Users membership or administrator rights"
+      }
+      action={
+        !ready && !settings.captureGroupPending ? (
+          <button onClick={onOpenSettings} className="shrink-0 rounded-lg bg-[var(--color-raised)] px-2.5 py-1 text-xs hover:text-[var(--color-ink)]">
+            Set up
+          </button>
+        ) : null
+      }
+    />
+  );
+}
+
+function StatusRow({ ok, warn, icon: Icon, title, detail, warnLabel = "Action needed", action }) {
   const state = ok ? "good" : warn ? "warning" : "critical";
   const StateIcon = ok ? CheckCircle2 : warn ? ShieldAlert : XCircle;
-  const label = ok ? "Ready" : warn ? "Needed later" : "Problem";
+  const label = ok ? "Ready" : warn ? warnLabel : "Problem";
   return (
     <div className="flex items-center gap-3 py-2">
       <Icon size={16} color="var(--color-ink-3)" />
       <div className="min-w-0 flex-1 truncate text-sm">
         {title} <span className="text-[var(--color-ink-3)]">· {detail}</span>
       </div>
+      {action}
       <div className="flex shrink-0 items-center gap-1.5 text-xs" style={{ color: `var(--color-${state})` }}>
         <StateIcon size={14} />
         <span className="text-[var(--color-ink-2)]">{label}</span>
@@ -319,7 +351,7 @@ function StatusRow({ ok, warn, icon: Icon, title, detail }) {
   );
 }
 
-export default function Home({ live, games, sessions, status, overlay, onOpenSession }) {
+export default function Home({ live, games, sessions, status, settings, overlay, onOpenSession, onOpenSettings }) {
   const now = useNow();
   const installed = games.filter((g) => g.installed && !g.ignored).length;
   const totalMs = games.reduce((sum, g) => sum + g.totalMs, 0);
@@ -362,13 +394,9 @@ export default function Home({ live, games, sessions, status, overlay, onOpenSes
             title={`PresentMon ${status.presentMon.version}`}
             detail={status.presentMon.verified ? "verified" : status.presentMon.error}
           />
-          <StatusRow
-            ok={status.elevated}
-            warn={!status.elevated}
-            icon={status.elevated ? ShieldCheck : ShieldAlert}
-            title="Administrator rights"
-            detail={status.elevated ? "frame capture available" : "needed for frame capture (Stage 4 sets this up)"}
-          />
+          {settings && (
+            <CaptureRow settings={settings} onOpenSettings={onOpenSettings} />
+          )}
         </section>
       )}
     </div>
