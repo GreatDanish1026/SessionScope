@@ -8,6 +8,7 @@ mod matcher;
 mod monitor;
 mod presentmon;
 mod procs;
+mod shell;
 mod system;
 mod telemetry;
 mod tracker;
@@ -17,7 +18,7 @@ use std::sync::Mutex;
 
 use rusqlite::Connection;
 use serde::Serialize;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use monitor::{LiveSession, Monitor, ScanInfo};
 
@@ -144,10 +145,102 @@ fn set_library_folders(
     Ok(())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsView {
+    close_to_tray: bool,
+    minimize_to_tray: bool,
+    autostart: shell::autostart::State,
+    paused: bool,
+    /// elevated | perf-log-users | none
+    capture_rights: &'static str,
+    /// Joined Performance Log Users; active after the next sign-in.
+    capture_group_pending: bool,
+}
+
+fn settings_view(app: &tauri::AppHandle) -> SettingsView {
+    let settings = app.state::<shell::Shell>().settings();
+    let rights = system::capture_rights();
+    SettingsView {
+        close_to_tray: settings.close_to_tray,
+        minimize_to_tray: settings.minimize_to_tray,
+        autostart: shell::autostart::state(),
+        paused: app.state::<Monitor>().paused(),
+        capture_rights: rights,
+        capture_group_pending: settings.capture_group_requested && rights == "none",
+    }
+}
+
+#[tauri::command]
+fn get_settings(app: tauri::AppHandle) -> SettingsView {
+    settings_view(&app)
+}
+
+#[tauri::command]
+fn set_tray_options(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    close_to_tray: bool,
+    minimize_to_tray: bool,
+) -> CmdResult<SettingsView> {
+    let shell = app.state::<shell::Shell>();
+    let mut settings = shell.settings();
+    settings.close_to_tray = close_to_tray;
+    settings.minimize_to_tray = minimize_to_tray;
+    with_db(&state, |conn| shell::save_settings(conn, &settings))?;
+    if let Ok(mut s) = shell.settings.lock() {
+        *s = settings;
+    }
+    Ok(settings_view(&app))
+}
+
+#[tauri::command]
+fn set_autostart(app: tauri::AppHandle, state: tauri::State<'_, AppState>, enabled: bool, minimized: bool) -> CmdResult<SettingsView> {
+    shell::autostart::set(enabled, minimized)?;
+    shell::sync_autostart_item(&app);
+    state.log.line(if enabled {
+        format!("Start with Windows on{}", if minimized { " (in the tray)" } else { "" })
+    } else {
+        "Start with Windows off".to_string()
+    });
+    Ok(settings_view(&app))
+}
+
+#[tauri::command]
+fn set_paused(app: tauri::AppHandle, paused: bool) -> SettingsView {
+    shell::set_paused(&app, paused);
+    settings_view(&app)
+}
+
+/// One UAC prompt; blocks until the prompt is answered.
+#[tauri::command]
+async fn join_perf_log_users(app: tauri::AppHandle) -> CmdResult<SettingsView> {
+    tauri::async_runtime::spawn_blocking(system::join_perf_log_users)
+        .await
+        .map_err(|e| e.to_string())??;
+    let state = app.state::<AppState>();
+    state.log.line("Joined Performance Log Users (active after the next sign-in)");
+    let shell = app.state::<shell::Shell>();
+    let mut settings = shell.settings();
+    settings.capture_group_requested = true;
+    with_db(&state, |conn| shell::save_settings(conn, &settings))?;
+    if let Ok(mut s) = shell.settings.lock() {
+        *s = settings;
+    }
+    Ok(settings_view(&app))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        // First: a second launch hands over to the running copy.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !args.iter().any(|a| a == shell::MINIMIZED_ARG) {
+                shell::show_main(app);
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
+        .on_window_event(shell::on_window_event)
         .setup(|app| {
             let data_dir = app.path().app_local_data_dir()?;
             let db_path = data_dir.join(db::DB_FILE);
@@ -158,9 +251,25 @@ pub fn run() {
                 app.package_info().version,
                 if system::is_elevated() { " (elevated)" } else { "" }
             ));
+            let settings = shell::load_settings(&conn);
             let monitor = Monitor::start(app.handle().clone(), db_path.clone(), log.clone());
             app.manage(monitor);
+
+            // Keep the startup entry pointing at this exe if it moved.
+            let autostart = shell::autostart::state();
+            if autostart.enabled && autostart.other_exe {
+                if shell::autostart::set(true, autostart.minimized).is_ok() {
+                    log.line("Start with Windows updated to this copy of SessionScope");
+                }
+            }
+            log.line(format!("Frame capture rights: {}", system::capture_rights()));
             app.manage(AppState { db: Mutex::new(conn), db_path, data_dir, log });
+
+            shell::create_tray(app.handle(), settings)?;
+            if !std::env::args().any(|a| a == shell::MINIMIZED_ARG) {
+                shell::show_main(app.handle());
+            }
+            let _ = app.emit("settings-changed", ());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -173,15 +282,25 @@ pub fn run() {
             set_game_ignored,
             get_library_folders,
             set_library_folders,
+            get_settings,
+            set_tray_options,
+            set_autostart,
+            set_paused,
+            join_perf_log_users,
         ])
         .build(tauri::generate_context!())
         .expect("error while building SessionScope");
 
-    app.run(|handle, event| {
-        if let tauri::RunEvent::Exit = event {
+    app.run(|handle, event| match event {
+        // Last window closed (code None): stay in the tray when asked to.
+        tauri::RunEvent::ExitRequested { code: None, api, .. } if shell::keep_running(handle) => {
+            api.prevent_exit();
+        }
+        tauri::RunEvent::Exit => {
             if let Some(monitor) = handle.try_state::<Monitor>() {
                 monitor.shutdown();
             }
         }
+        _ => {}
     });
 }

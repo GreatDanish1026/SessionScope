@@ -4,7 +4,7 @@ export const NAV = [
   { id: "home", label: "Home", icon: LayoutDashboard },
   { id: "games", label: "Games", icon: Gamepad2 },
   { id: "sessions", label: "Sessions", icon: History, soon: true },
-  { id: "settings", label: "Settings", icon: Settings, soon: true },
+  { id: "settings", label: "Settings", icon: Settings },
 ];
 
 function Logo() {
@@ -27,7 +27,7 @@ function Logo() {
   );
 }
 
-export default function Sidebar({ active, onSelect, liveCount }) {
+export default function Sidebar({ active, onSelect, liveCount, paused }) {
   return (
     <aside className="flex w-60 shrink-0 flex-col gap-6 border-r border-[var(--color-hairline)] bg-[var(--color-panel)]/80 px-3 py-5">
       <Logo />
@@ -60,10 +60,16 @@ export default function Sidebar({ active, onSelect, liveCount }) {
       <div className="mt-auto px-2">
         <div className="flex items-center gap-2 text-xs text-[var(--color-ink-2)]">
           <span
-            className={`h-2 w-2 rounded-full ${liveCount ? "animate-pulse" : ""}`}
-            style={{ background: liveCount ? "var(--color-good)" : "var(--color-ink-3)" }}
+            className={`h-2 w-2 rounded-full ${liveCount && !paused ? "animate-pulse" : ""}`}
+            style={{
+              background: paused ? "var(--color-warning)" : liveCount ? "var(--color-good)" : "var(--color-ink-3)",
+            }}
           />
-          {liveCount ? `Logging ${liveCount} game${liveCount > 1 ? "s" : ""}` : "Watching for games"}
+          {paused
+            ? "Tracking paused"
+            : liveCount
+              ? `Logging ${liveCount} game${liveCount > 1 ? "s" : ""}`
+              : "Watching for games"}
         </div>
       </div>
     </aside>

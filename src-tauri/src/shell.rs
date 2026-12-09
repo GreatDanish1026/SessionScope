@@ -1,0 +1,293 @@
+//! App shell: settings, Start with Windows, tray icon and the main window's
+//! life cycle. When SessionScope goes to the tray its window is destroyed (no
+//! WebView memory while you play) and rebuilt from the config on Open.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindowBuilder, Wry};
+
+use crate::games;
+use crate::monitor::Monitor;
+
+pub const MINIMIZED_ARG: &str = "--minimized";
+const SETTINGS_KEY: &str = "app_settings";
+const TRAY_ID: &str = "main";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppSettings {
+    /// The close button sends SessionScope to the tray instead of quitting.
+    pub close_to_tray: bool,
+    /// Minimizing sends SessionScope to the tray.
+    pub minimize_to_tray: bool,
+    /// Asked to join Performance Log Users; waiting for the next sign-in.
+    pub capture_group_requested: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        AppSettings { close_to_tray: true, minimize_to_tray: false, capture_group_requested: false }
+    }
+}
+
+pub fn load_settings(conn: &Connection) -> AppSettings {
+    games::get_setting(conn, SETTINGS_KEY).unwrap_or_default()
+}
+
+pub fn save_settings(conn: &Connection, settings: &AppSettings) -> Result<(), String> {
+    games::set_setting(conn, SETTINGS_KEY, settings)
+}
+
+/// Shell state shared by the tray, window events and commands.
+pub struct Shell {
+    pub settings: Mutex<AppSettings>,
+    /// The window is being sent to the tray: keep the app alive.
+    to_tray: AtomicBool,
+    pause_item: CheckMenuItem<Wry>,
+    autostart_item: CheckMenuItem<Wry>,
+}
+
+impl Shell {
+    pub fn settings(&self) -> AppSettings {
+        self.settings.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+}
+
+// ---------------------------------------------------------------- Start with Windows
+
+/// Start with Windows uses the per-user Run key: no admin, no UAC. Frame
+/// capture without admin comes from Performance Log Users membership.
+pub mod autostart {
+    #[cfg(windows)]
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+
+    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    const VALUE: &str = "SessionScope";
+
+    #[derive(Debug, Clone, serde::Serialize, PartialEq)]
+    #[serde(rename_all = "camelCase")]
+    pub struct State {
+        pub enabled: bool,
+        /// Starts in the tray (registered with --minimized).
+        pub minimized: bool,
+        /// Registered for another copy of SessionScope (moved or other build).
+        pub other_exe: bool,
+    }
+
+    fn command(minimized: bool) -> Result<String, String> {
+        let exe = std::env::current_exe().map_err(|e| format!("Could not find SessionScope's exe: {e}"))?;
+        let mut cmd = format!("\"{}\"", exe.display());
+        if minimized {
+            cmd.push(' ');
+            cmd.push_str(super::MINIMIZED_ARG);
+        }
+        Ok(cmd)
+    }
+
+    #[cfg(windows)]
+    pub fn state() -> State {
+        let value: Option<String> = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(RUN_KEY)
+            .and_then(|k| k.get_value(VALUE))
+            .ok();
+        match value {
+            None => State { enabled: false, minimized: true, other_exe: false },
+            Some(v) => {
+                let exe = std::env::current_exe().map(|p| p.display().to_string().to_lowercase()).unwrap_or_default();
+                State {
+                    enabled: true,
+                    minimized: v.contains(super::MINIMIZED_ARG),
+                    other_exe: !v.to_lowercase().contains(&exe),
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn set(enabled: bool, minimized: bool) -> Result<(), String> {
+        let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(RUN_KEY)
+            .map_err(|e| format!("Could not open the Windows startup list: {e}"))?;
+        if enabled {
+            key.set_value(VALUE, &command(minimized)?)
+                .map_err(|e| format!("Could not add SessionScope to startup: {e}"))
+        } else {
+            match key.delete_value(VALUE) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("Could not remove SessionScope from startup: {e}")),
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn state() -> State {
+        State { enabled: false, minimized: true, other_exe: false }
+    }
+
+    #[cfg(not(windows))]
+    pub fn set(_enabled: bool, _minimized: bool) -> Result<(), String> {
+        Err("Windows only.".into())
+    }
+}
+
+// ---------------------------------------------------------------- window
+
+/// Opens (or rebuilds) the main window and brings it to the front.
+pub fn show_main(app: &AppHandle) {
+    if let Some(shell) = app.try_state::<Shell>() {
+        shell.to_tray.store(false, Ordering::SeqCst);
+    }
+    let window = match app.get_webview_window("main") {
+        Some(w) => w,
+        None => {
+            let Some(config) = app.config().app.windows.iter().find(|w| w.label == "main").cloned() else {
+                return;
+            };
+            match WebviewWindowBuilder::from_config(app, &config).and_then(|b| b.build()) {
+                Ok(w) => w,
+                Err(e) => {
+                    eprintln!("Could not open the window: {e}");
+                    return;
+                }
+            }
+        }
+    };
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+/// Sends the app to the tray: the window (and its WebView) is destroyed.
+pub fn hide_to_tray(app: &AppHandle) {
+    if let Some(shell) = app.try_state::<Shell>() {
+        shell.to_tray.store(true, Ordering::SeqCst);
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.destroy();
+    }
+}
+
+/// Window events: minimize-to-tray (close-to-tray is decided at exit time).
+pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if window.label() != "main" {
+        return;
+    }
+    if let tauri::WindowEvent::Resized(_) = event {
+        let app = window.app_handle();
+        let minimize_to_tray = app.try_state::<Shell>().map(|s| s.settings().minimize_to_tray).unwrap_or(false);
+        if minimize_to_tray && window.is_minimized().unwrap_or(false) {
+            let app = app.clone();
+            // Destroy outside the event callback.
+            std::thread::spawn(move || {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || hide_to_tray(&handle));
+            });
+        }
+    }
+}
+
+/// The last window closed: stay in the tray or quit.
+pub fn keep_running(app: &AppHandle) -> bool {
+    app.try_state::<Shell>()
+        .map(|s| s.to_tray.load(Ordering::SeqCst) || s.settings().close_to_tray)
+        .unwrap_or(false)
+}
+
+// ---------------------------------------------------------------- tray
+
+pub fn create_tray(app: &AppHandle, settings: AppSettings) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Open SessionScope", true, None::<&str>)?;
+    let pause = CheckMenuItem::with_id(app, "pause", "Pause tracking", true, false, None::<&str>)?;
+    let autostart_item = CheckMenuItem::with_id(
+        app,
+        "autostart",
+        "Start with Windows",
+        true,
+        autostart::state().enabled,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(app, "quit", "Quit SessionScope", true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open,
+            &PredefinedMenuItem::separator(app)?,
+            &pause,
+            &autostart_item,
+            &PredefinedMenuItem::separator(app)?,
+            &quit,
+        ],
+    )?;
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("SessionScope: watching for games")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => show_main(app),
+            "pause" => {
+                let paused = app.try_state::<Monitor>().map(|m| !m.paused()).unwrap_or(false);
+                set_paused(app, paused);
+            }
+            "autostart" => {
+                let state = autostart::state();
+                let result = autostart::set(!state.enabled, state.minimized);
+                sync_autostart_item(app);
+                if let Err(e) = result {
+                    eprintln!("{e}");
+                }
+                let _ = app.emit("settings-changed", ());
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+
+    app.manage(Shell {
+        settings: Mutex::new(settings),
+        to_tray: AtomicBool::new(false),
+        pause_item: pause,
+        autostart_item,
+    });
+    Ok(())
+}
+
+pub fn set_paused(app: &AppHandle, paused: bool) {
+    if let Some(monitor) = app.try_state::<Monitor>() {
+        monitor.set_paused(paused);
+    }
+    if let Some(shell) = app.try_state::<Shell>() {
+        let _ = shell.pause_item.set_checked(paused);
+    }
+    set_tooltip(
+        app,
+        if paused { "SessionScope: tracking paused" } else { "SessionScope: watching for games" },
+    );
+    let _ = app.emit("paused-changed", paused);
+}
+
+pub fn sync_autostart_item(app: &AppHandle) {
+    if let Some(shell) = app.try_state::<Shell>() {
+        let _ = shell.autostart_item.set_checked(autostart::state().enabled);
+    }
+}
+
+pub fn set_tooltip(app: &AppHandle, text: &str) {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_tooltip(Some(text));
+    }
+}

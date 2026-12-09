@@ -85,6 +85,7 @@ struct Shared {
 pub struct Monitor {
     shared: Arc<Mutex<Shared>>,
     rescan: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -93,6 +94,7 @@ impl Monitor {
     pub fn start(app: AppHandle, db_path: PathBuf, log: AppLog) -> Self {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let rescan = Arc::new(AtomicBool::new(true));
+        let paused = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let worker = Worker {
             app,
@@ -100,13 +102,14 @@ impl Monitor {
             log,
             shared: shared.clone(),
             rescan: rescan.clone(),
+            paused: paused.clone(),
             stop: stop.clone(),
         };
         let thread = std::thread::Builder::new()
             .name("session-monitor".into())
             .spawn(move || worker.run())
             .expect("spawn monitor thread");
-        Monitor { shared, rescan, stop, thread: Mutex::new(Some(thread)) }
+        Monitor { shared, rescan, paused, stop, thread: Mutex::new(Some(thread)) }
     }
 
     pub fn live(&self) -> Vec<LiveSession> {
@@ -115,6 +118,15 @@ impl Monitor {
 
     pub fn scan_info(&self) -> Option<ScanInfo> {
         self.shared.lock().ok().and_then(|s| s.scan.clone())
+    }
+
+    /// Paused: running sessions end now and no game is detected until resumed.
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::SeqCst);
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
     }
 
     pub fn request_rescan(&self) {
@@ -136,6 +148,7 @@ struct Worker {
     log: AppLog,
     shared: Arc<Mutex<Shared>>,
     rescan: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 }
 
@@ -235,6 +248,23 @@ impl Worker {
         while !self.stop.load(Ordering::SeqCst) {
             let tick_started = Instant::now();
 
+            if self.paused.load(Ordering::SeqCst) {
+                let events = tracker.finish_all();
+                let ended = !events.is_empty();
+                for event in events {
+                    self.apply(&conn, &matcher, &cache, &hw, &mut sessions, &mut captures, event);
+                }
+                for (_, mut cap) in captures.drain() {
+                    cap.stop();
+                }
+                if ended {
+                    self.log.line("Tracking paused");
+                }
+                self.publish(&matcher, &tracker, &sessions, &captures, games::now_ms(), ended);
+                self.sleep_rest(tick_started);
+                continue;
+            }
+
             if self.rescan.swap(false, Ordering::SeqCst) || last_scan.elapsed() >= RESCAN_EVERY {
                 if let Some(m) = self.scan(&mut conn) {
                     matcher = m;
@@ -294,15 +324,7 @@ impl Worker {
 
             self.publish(&matcher, &tracker, &sessions, &captures, now, sessions_changed);
 
-            let spent = tick_started.elapsed();
-            if spent < TICK {
-                let mut left = TICK - spent;
-                while left > Duration::ZERO && !self.stop.load(Ordering::SeqCst) {
-                    let step = left.min(Duration::from_millis(200));
-                    std::thread::sleep(step);
-                    left -= step;
-                }
-            }
+            self.sleep_rest(tick_started);
         }
 
         for event in tracker.finish_all() {
@@ -312,6 +334,19 @@ impl Worker {
             cap.stop();
         }
         self.log.line("Monitor stopped");
+    }
+
+    /// Sleeps out the rest of the tick in short steps (quick shutdown).
+    fn sleep_rest(&self, tick_started: Instant) {
+        let spent = tick_started.elapsed();
+        if spent < TICK {
+            let mut left = TICK - spent;
+            while left > Duration::ZERO && !self.stop.load(Ordering::SeqCst) {
+                let step = left.min(Duration::from_millis(200));
+                std::thread::sleep(step);
+                left -= step;
+            }
+        }
     }
 
     /// Process snapshot -> observations for game processes.
@@ -637,6 +672,15 @@ impl Worker {
             _ => false,
         };
         if changed {
+            let tip = if self.paused.load(Ordering::SeqCst) {
+                "SessionScope: tracking paused".to_string()
+            } else {
+                match live.iter().filter(|g| g.confirmed).map(|g| g.name.as_str()).collect::<Vec<_>>() {
+                    names if names.is_empty() => "SessionScope: watching for games".to_string(),
+                    names => format!("SessionScope: logging {}", names.join(", ")),
+                }
+            };
+            crate::shell::set_tooltip(&self.app, &tip);
             let _ = self.app.emit("live-changed", &live);
         }
         if sessions_changed {

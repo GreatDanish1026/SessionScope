@@ -2,7 +2,7 @@
 
 Automatic game performance tracking for Windows. SessionScope runs in the tray, notices when a game starts, logs the whole session (frame times, CPU, GPU, temperatures, memory) and shows summaries and trends per game.
 
-Status: **Stage 3** — installed-game discovery (Steam, Epic, GOG, EA app, Ubisoft Connect, Xbox app, user library folders), automatic session start/end, and frame capture with PresentMon (live FPS, per-second samples, 1% / 0.1% lows, stutters) and hardware telemetry (GPU via NVML, CPU per core, RAM, the game's own CPU and memory). Tray and autostart come in Stage 4. See [docs/ANALYSIS.md](docs/ANALYSIS.md) for the design and the stage plan.
+Status: **Stage 4** — installed-game discovery (Steam, Epic, GOG, EA app, Ubisoft Connect, Xbox app, user library folders), automatic session start/end, and frame capture with PresentMon (live FPS, per-second samples, 1% / 0.1% lows, stutters) and hardware telemetry (GPU via NVML, CPU per core, RAM, the game's own CPU and memory). Runs in the tray, can start with Windows, single instance. The performance overlay comes in Stage 5. See [docs/ANALYSIS.md](docs/ANALYSIS.md) for the design and the stage plan.
 
 ## How detection works
 
@@ -15,6 +15,13 @@ Status: **Stage 3** — installed-game discovery (Steam, Epic, GOG, EA app, Ubis
 - Hardware is read once a second while a game runs: GPU load, clocks, temperature, power, VRAM, fan and throttle reasons through NVML (NVIDIA driver; other GPUs leave those columns empty), CPU total and busiest core, RAM in use, and the game process's CPU share and working set. Samples are written in batches every 5 s; session summaries are saved every 30 s so a crash keeps them. Collector cost: about 0.1% CPU plus 0.1% for PresentMon.
 - A stutter is a frame over 2.5× the previous second's median and at least 10 ms longer.
 - Activity is written to `sessionscope.log` in the data folder.
+
+## Tray and startup
+
+- Closing the window keeps SessionScope in the tray (setting); minimizing can too. In the tray the window and its WebView are destroyed, so only the small tracking core runs while you play. Click the tray icon to open it again; the tray menu has Pause tracking, Start with Windows and Quit.
+- Start with Windows uses your account's Run entry (no administrator rights, no UAC) and starts in the tray by default.
+- Frame capture without administrator rights needs membership in Performance Log Users. Settings shows whether capture is ready and, if not, offers to join the group (one UAC prompt, active after the next sign-in).
+- Only one SessionScope runs: starting it again opens the existing window.
 
 ## Build
 

@@ -3,11 +3,13 @@ import { useCallback, useEffect, useState } from "react";
 import Sidebar from "./components/Sidebar";
 import Games from "./pages/Games";
 import Home from "./pages/Home";
+import Settings from "./pages/Settings";
 import {
   getAppStatus,
   getLibraryFolders,
   getLiveSessions,
   getScanInfo,
+  getSettings,
   listGames,
   onEvent,
   recentSessions,
@@ -21,6 +23,7 @@ export default function App() {
   const [sessions, setSessions] = useState([]);
   const [folders, setFolders] = useState([]);
   const [scanInfo, setScanInfo] = useState(null);
+  const [settings, setSettings] = useState(null);
 
   const refreshLibrary = useCallback(() => {
     listGames().then(setGames, console.error);
@@ -36,24 +39,31 @@ export default function App() {
   useEffect(() => {
     getAppStatus().then(setStatus, console.error);
     getLiveSessions().then(setLive, console.error);
+    const refreshSettings = () => getSettings().then(setSettings, console.error);
+    refreshSettings();
     refreshLibrary();
     refreshSessions();
     const offs = [
       onEvent("live-changed", setLive),
       onEvent("library-changed", refreshLibrary),
       onEvent("sessions-changed", refreshSessions),
+      onEvent("settings-changed", refreshSettings),
+      onEvent("paused-changed", refreshSettings),
     ];
     return () => offs.forEach((off) => off());
   }, [refreshLibrary, refreshSessions]);
 
   return (
     <div className="app-backdrop flex h-full">
-      <Sidebar active={page} onSelect={setPage} liveCount={live.filter((s) => s.confirmed).length} />
+      <Sidebar active={page} onSelect={setPage} liveCount={live.filter((s) => s.confirmed).length}
+        paused={settings?.paused}
+      />
       <main className="flex-1 overflow-y-auto px-10 py-8">
         {page === "home" && <Home live={live} games={games} sessions={sessions} status={status} />}
         {page === "games" && (
           <Games games={games} folders={folders} scanInfo={scanInfo} onChanged={refreshLibrary} />
         )}
+        {page === "settings" && <Settings settings={settings} status={status} onChanged={setSettings} />}
       </main>
     </div>
   );

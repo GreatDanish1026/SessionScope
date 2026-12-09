@@ -15,6 +15,13 @@ export const setGameIgnored = (gameId, ignored) => invoke("set_game_ignored", { 
 export const getLibraryFolders = () => invoke("get_library_folders");
 export const setLibraryFolders = (folders) => invoke("set_library_folders", { folders });
 
+export const getSettings = () => invoke("get_settings");
+export const setTrayOptions = (closeToTray, minimizeToTray) =>
+  invoke("set_tray_options", { closeToTray, minimizeToTray });
+export const setAutostart = (enabled, minimized) => invoke("set_autostart", { enabled, minimized });
+export const setPaused = (paused) => invoke("set_paused", { paused });
+export const joinPerfLogUsers = () => invoke("join_perf_log_users");
+
 /** Subscribe to a backend event; returns an unsubscribe function for useEffect. */
 export function onEvent(name, handler) {
   const pending = listen(name, (event) => handler(event.payload));
