@@ -191,6 +191,8 @@ Clean-install check (2026-12-09): fresh data folder -> welcome page (5 steps; wa
 
 1.0.1 (2026-12-10), from reviewing a 36-minute Resonance session: (1) the limit verdict used PresentMon's MsGPUTime, which runs from a frame's first to its last GPU work with idle gaps included and equals the frame time, so every second of every session read GPU-limited (Far Cry 4 at 24% GPU load too). Now MsGPUBusy (schema 10: samples.gpu_busy_ms, sessions.avg_gpu_busy_ms); CPU-limited also needs a thread at 90%+, because an in-game cap or Reflex sleeps inside MsCPUBusy; 1.0.0 sessions fall back to GPU load. (2) A display gap over 1 s while the game kept presenting (window covered, alt-tab) read as an 8.7 s stutter and dragged the 0.1% low from 15.9 to 10.6: such gaps now use the present interval; migration 10 repairs old sessions (previous second covered by presents) and re-scores lows/stutters. (3) Frames arriving after their second closed re-opened it: counted twice as loading (11 s vs 9 s) and overwrote the stored row; late frames are now dropped and logged, loading time recounted. (4) Chart axes round up to a labelled top (max 4 steps), titles carry units.
 
+1.1.0 (2026-12-10): GPU readings on AMD and Intel (Windows counters, follow the game's GPU), games added by hand + "Track this as a game?", game version and Steam build per session (migration 11), before/after comparison on the game page, TLOU's crs-handler.exe ignored as a helper, seconds close after 3 s (late frames under CPU load). Details in the §13 backlog entries.
+
 ## 13. Backlog (after 1.0.1, planned 2026-12-10)
 
 Ordered by priority. **1.1 candidates** are marked.
