@@ -191,4 +191,34 @@ Clean-install check (2026-12-09): fresh data folder -> welcome page (5 steps; wa
 
 1.0.1 (2026-12-10), from reviewing a 36-minute Resonance session: (1) the limit verdict used PresentMon's MsGPUTime, which runs from a frame's first to its last GPU work with idle gaps included and equals the frame time, so every second of every session read GPU-limited (Far Cry 4 at 24% GPU load too). Now MsGPUBusy (schema 10: samples.gpu_busy_ms, sessions.avg_gpu_busy_ms); CPU-limited also needs a thread at 90%+, because an in-game cap or Reflex sleeps inside MsCPUBusy; 1.0.0 sessions fall back to GPU load. (2) A display gap over 1 s while the game kept presenting (window covered, alt-tab) read as an 8.7 s stutter and dragged the 0.1% low from 15.9 to 10.6: such gaps now use the present interval; migration 10 repairs old sessions (previous second covered by presents) and re-scores lows/stutters. (3) Frames arriving after their second closed re-opened it: counted twice as loading (11 s vs 9 s) and overwrote the stored row; late frames are now dropped and logged, loading time recounted. (4) Chart axes round up to a labelled top (max 4 steps), titles carry units.
 
-Later (v1.x / v2): elevated service + unelevated UI split, AMD/Intel GPU telemetry, GameAtlas integration reading the DB.
+## 13. Backlog (after 1.0.1, planned 2026-12-10)
+
+Ordered by priority. **1.1 candidates** are marked.
+
+### Still unchecked
+- **1.1** — GPU busy per frame and the GPU-busy verdict on a real 1.0.1 session (needs one game session, then a check of the numbers).
+- RTSS OSD output inside RTSS's own on-screen display: verify, or drop the option (the overlay does not need RTSS).
+
+### Tracking gaps
+- **1.1** — Add a game by hand: pick an exe, tracked from then on. The schema already has `store = 'manual'`; there is no UI. Covers emulator games (citron) and games in folders no store knows (E:\Non-Steam Games).
+- **1.1** — "Track this as a game?" prompt (planned in §4, never built): an unknown process presenting a full-screen-sized swap chain for > 30 s.
+- Ignore/hide made easy to reach from the Games page (the `ignored` flag exists) for launchers and tools that slip through.
+
+### Analysis
+- **1.1** — Before/after comparison: tag sessions with a setting or mod change (e.g. "DLSS 310 swap", "RenoDX on") and compare tag groups (averages, lows, stutters/h, verdict mix).
+- **1.1** — Record the NVIDIA driver version and the game's exe version / build per session, so performance changes can be explained.
+- Settings snapshot where PresentMon exposes it: frame generation in use (FrameType), upscaler if detectable.
+- Per-game trends over time: 1% low and stutters/h by date, not only by session.
+
+### Hardware coverage
+- AMD and Intel GPU telemetry (only NVML today; matters for other users of the public release).
+- HWiNFO shared-memory fallback for CPU temperature, for PCs without the PawnIO setup.
+
+### Polish and distribution
+- Code signing to remove the SmartScreen warning (costs money; only matters for other users).
+- "What's new" after an update, from the latest.json notes.
+- Long-term database size: measure growth over months of per-second timelines; review retention defaults.
+
+### Later (v2)
+- GameAtlas reads the SessionScope DB and shows performance on its game pages.
+- Elevated service + unelevated UI split, replacing the sensors helper and the Performance Log Users setup; only if the current setup causes friction.
