@@ -4,6 +4,7 @@ import { ArrowLeft, Award, Clock, Gauge, History, Pencil, Play, TrendingDown, Za
 import ConfirmDialog, { DeleteButton } from "../components/ConfirmDialog";
 import EmptyState from "../components/EmptyState";
 import GameNameDialog from "../components/GameNameDialog";
+import GroupCompare from "../components/GroupCompare";
 
 import GameCover, { artUrl } from "../components/GameCover";
 import PlaytimeBars from "../components/PlaytimeBars";
@@ -311,6 +312,8 @@ export default function GamePage({ gameId, live, onBack, onOpenSession }) {
               </div>
             )}
           </section>
+
+          {captured.length >= 2 && <GroupCompare gameId={game.id} />}
 
           <div className="grid gap-4 lg:grid-cols-2">
             <RankedSession kind="best" session={byId[detail.bestSession]} onOpen={onOpenSession} />

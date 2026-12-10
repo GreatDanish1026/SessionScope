@@ -16,7 +16,7 @@ const longDate = (ms) =>
   new Date(ms).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
 // Bottleneck classes: validated categorical set (aqua / orange / blue) + neutral.
-const LIMITS = {
+export const LIMITS = {
   gpu: { label: "GPU-limited", color: "var(--color-series-3)", text: "The graphics card was the limit: lower resolution, upscaling or GPU-heavy settings raise FPS." },
   cpu: { label: "CPU-limited", color: "var(--color-series-2)", text: "The game's CPU work set the pace while the GPU waited: lower CPU-heavy settings (crowds, draw distance, physics) or use frame generation." },
   capped: { label: "Frame cap / V-Sync", color: "var(--color-series-1)", text: "Neither CPU nor GPU was fully busy: a frame-rate cap or V-Sync held the frame rate, so there is headroom." },
@@ -277,7 +277,7 @@ function WorstMoments({ samples }) {
   );
 }
 
-function Delta({ a, b, higherBetter, unit = "", digits = 0 }) {
+export function Delta({ a, b, higherBetter, unit = "", digits = 0 }) {
   if (a == null || b == null || b === 0) return <span className="text-[var(--color-ink-3)]">—</span>;
   const diff = ((a - b) / Math.abs(b)) * 100;
   if (Math.abs(diff) < 1) return <span className="text-[var(--color-ink-3)]">same</span>;

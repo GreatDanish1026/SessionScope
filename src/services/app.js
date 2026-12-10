@@ -27,6 +27,8 @@ export const listSessions = (gameId, limit) => invoke("list_sessions", { gameId,
 export const setSessionNotes = (sessionId, notes, tags) => invoke("set_session_notes", { sessionId, notes, tags });
 export const allSessionTags = () => invoke("all_session_tags");
 export const getGameDetail = (gameId) => invoke("get_game_detail", { gameId });
+export const getCompareOptions = (gameId) => invoke("get_compare_options", { gameId });
+export const compareGroups = (gameId, a, b) => invoke("compare_groups", { gameId, a, b });
 export const setFetchArt = (enabled) => invoke("set_fetch_art", { enabled });
 export const finishSetup = () => invoke("finish_setup");
 export const deleteSession = (sessionId) => invoke("delete_session", { sessionId });

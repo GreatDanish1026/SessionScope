@@ -193,6 +193,15 @@ impl Histogram {
         }
     }
 
+    /// Adds another histogram's frames (several sessions as one group).
+    pub fn merge(&mut self, other: &Histogram) {
+        for (mine, theirs) in self.counts.iter_mut().zip(&other.counts) {
+            *mine = mine.saturating_add(*theirs);
+        }
+        self.overflow_count += other.overflow_count;
+        self.overflow_sum_ms += other.overflow_sum_ms;
+    }
+
     pub fn total(&self) -> u64 {
         self.counts.iter().map(|c| *c as u64).sum::<u64>() + self.overflow_count
     }

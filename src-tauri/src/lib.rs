@@ -2,6 +2,7 @@ mod analysis;
 mod applog;
 mod art;
 mod candidates;
+mod compare;
 mod capture;
 mod db;
 mod export;
@@ -595,6 +596,23 @@ fn get_game_detail(state: tauri::State<'_, AppState>, game_id: i64) -> CmdResult
     with_db(&state, |conn| games::game_detail(conn, game_id))
 }
 
+/// Groups a game's sessions can be compared by (tags, versions, builds, drivers).
+#[tauri::command]
+fn get_compare_options(state: tauri::State<'_, AppState>, game_id: i64) -> CmdResult<Vec<compare::GroupOption>> {
+    with_db(&state, |conn| compare::group_options(conn, game_id))
+}
+
+/// Two groups of a game's sessions side by side.
+#[tauri::command]
+fn compare_groups(
+    state: tauri::State<'_, AppState>,
+    game_id: i64,
+    a: compare::GroupKey,
+    b: compare::GroupKey,
+) -> CmdResult<compare::Comparison> {
+    with_db(&state, |conn| compare::compare(conn, game_id, &a, &b))
+}
+
 /// The first-run setup page is done; it does not show again.
 #[tauri::command]
 fn finish_setup(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> CmdResult<SettingsView> {
@@ -791,6 +809,8 @@ pub fn run() {
             set_overlay_settings,
             overlay_content_size,
             get_game_detail,
+            get_compare_options,
+            compare_groups,
             get_session_detail,
             list_sessions,
             set_session_notes,
