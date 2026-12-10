@@ -218,21 +218,21 @@ function Timeline({ detail, compare }) {
         <UChart x={model.xs} series={model.fps} syncKey="session" shade={model.loading} />
       </ChartBlock>
       <ChartBlock
-        title="Frame time (log scale)"
+        title="Frame time (ms, log scale)"
         note={model.stutterCount ? `${model.stutterCount} second${model.stutterCount === 1 ? "" : "s"} with stutters marked` : "No stutters"}
       >
         <UChart x={model.xs} series={model.frametime} syncKey="session" yRange={model.ftRange} shade={model.loading} log height={170} />
       </ChartBlock>
-      <ChartBlock title="GPU load">
+      <ChartBlock title="GPU load (%)">
         <UChart x={model.xs} series={model.gpu} syncKey="session" yRange={pct} height={110} shade={model.loading} />
       </ChartBlock>
-      <ChartBlock title="CPU load">
+      <ChartBlock title="CPU load (%)">
         <UChart x={model.xs} series={model.cpu} syncKey="session" yRange={pct} height={110} shade={model.loading} />
       </ChartBlock>
-      <ChartBlock title={model.temp.length > 1 ? "Temperature" : "GPU temperature"}>
+      <ChartBlock title={model.temp.length > 1 ? "Temperature (°C)" : "GPU temperature (°C)"}>
         <UChart x={model.xs} series={model.temp} syncKey="session" height={110} shade={model.loading} />
       </ChartBlock>
-      <ChartBlock title="Memory">
+      <ChartBlock title="Memory (GB)">
         <UChart x={model.xs} series={model.memory} syncKey="session" height={110} showXAxis shade={model.loading} />
       </ChartBlock>
     </section>
@@ -614,7 +614,7 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
           ["Busiest core", s.avgCpuMaxCorePct, "%"],
           ...(s.maxCpuTempC != null ? [["CPU temp avg / max", `${num(s.avgCpuTempC)} / ${num(s.maxCpuTempC)}`, " °C"]] : []),
           ["Game CPU", s.avgProcessCpuPct, "%"],
-          ["CPU / GPU time per frame", s.avgCpuBusyMs != null ? `${num(s.avgCpuBusyMs, 1)} / ${num(s.avgGpuTimeMs, 1)}` : null, " ms"],
+          ["CPU / GPU busy per frame", s.avgCpuBusyMs != null && s.avgGpuBusyMs != null ? `${num(s.avgCpuBusyMs, 1)} / ${num(s.avgGpuBusyMs, 1)}` : null, " ms"],
           ["Max VRAM", s.maxVramMb != null ? s.maxVramMb / 1024 : null, " GB", 1],
           ["Max RAM", s.maxRamMb != null ? s.maxRamMb / 1024 : null, " GB", 1],
           ["Game memory", s.maxProcessRamMb != null ? s.maxProcessRamMb / 1024 : null, " GB", 1],

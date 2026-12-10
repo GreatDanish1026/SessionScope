@@ -4,11 +4,11 @@ Automatic game performance tracking for Windows. SessionScope runs in the tray, 
 
 ![Home](docs/screenshots/home.png)
 
-**Version 1.0.0.** Free and open source (MIT). Windows 10 / 11, 64-bit.
+**Version 1.0.1.** Free and open source (MIT). Windows 10 / 11, 64-bit.
 
 ## Install
 
-Download `SessionScope_1.0.0_x64-setup.exe` from [Releases](https://github.com/GreatDanish1026/SessionScope/releases) and run it. It installs for your account only (no administrator prompt) and keeps itself up to date: new versions are offered in the sidebar and in Settings → About, and every update download is signature-checked before it installs. The installer itself is not code-signed yet, so Windows SmartScreen may ask you to confirm the first run (More info → Run anyway).
+Download `SessionScope_1.0.1_x64-setup.exe` from [Releases](https://github.com/GreatDanish1026/SessionScope/releases) and run it. It installs for your account only (no administrator prompt) and keeps itself up to date: new versions are offered in the sidebar and in Settings → About, and every update download is signature-checked before it installs. The installer itself is not code-signed yet, so Windows SmartScreen may ask you to confirm the first run (More info → Run anyway).
 
 On first start a short setup walks through:
 

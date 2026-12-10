@@ -42,6 +42,8 @@ pub struct SessionInfo {
     pub capture_status: Option<String>,
     pub avg_cpu_busy_ms: Option<f64>,
     pub avg_gpu_time_ms: Option<f64>,
+    /// GPU busy time per frame (None for sessions from before 1.0.1).
+    pub avg_gpu_busy_ms: Option<f64>,
     pub avg_cpu_pct: Option<f64>,
     pub avg_cpu_max_core_pct: Option<f64>,
     pub avg_process_cpu_pct: Option<f64>,
@@ -85,6 +87,7 @@ pub struct Samples {
     pub process_ram_mb: Vec<Option<f64>>,
     pub cpu_busy_ms: Vec<Option<f64>>,
     pub gpu_time_ms: Vec<Option<f64>>,
+    pub gpu_busy_ms: Vec<Option<f64>>,
     /// Loading / not gameplay: shaded on the timeline, left out of the stats.
     pub loading: Vec<bool>,
     /// Per-second limit class (see `classify`), None while not rendering.
@@ -132,31 +135,58 @@ pub struct SessionDetail {
     pub siblings: Vec<Sibling>,
 }
 
+/// One second of a session, as `classify` needs it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Second {
+    pub fps: Option<f64>,
+    /// Median frame time.
+    pub frame_ms: Option<f64>,
+    /// GPU load (NVML).
+    pub gpu_pct: Option<f64>,
+    /// Time the GPU actually worked per frame (PresentMon MsGPUBusy).
+    /// PresentMon's MsGPUTime is not used: it runs from the frame's first to
+    /// its last GPU work, idle gaps included, so it nearly always equals the
+    /// frame time.
+    pub gpu_busy_ms: Option<f64>,
+    /// CPU time per frame up to Present (PresentMon MsCPUBusy). A frame
+    /// limiter or Reflex that sleeps inside the game's frame counts here too.
+    pub cpu_busy_ms: Option<f64>,
+    /// Load of the busiest CPU thread.
+    pub busiest_core_pct: Option<f64>,
+}
+
 /// What held the frame rate back in one second:
-/// - "gpu": the GPU was busy (load ≥ 92 %, or GPU time ≥ 85 % of the frame);
-/// - "cpu": the game's CPU work filled the frame while the GPU waited;
-/// - "capped": neither was busy, so a frame cap / V-Sync set the pace;
+/// - "gpu": the GPU was busy (load ≥ 92 %, or GPU busy ≥ 85 % of the frame);
+/// - "cpu": the game's CPU work filled the frame (CPU busy ≥ 85 %) and a CPU
+///   thread was flat out (≥ 90 %) while the GPU waited;
+/// - "capped": the GPU had room and no CPU thread was flat out: a frame cap,
+///   V-Sync or Reflex set the pace (their sleep can make CPU busy look full);
 /// - "mixed": in between.
 /// Seconds without real rendering (menus at < 5 fps, loading) are skipped.
-pub fn classify(fps: Option<f64>, frame_ms: Option<f64>, gpu_pct: Option<f64>, cpu_busy_ms: Option<f64>, gpu_time_ms: Option<f64>) -> Option<&'static str> {
-    let fps = fps?;
+pub fn classify(s: &Second) -> Option<&'static str> {
+    let fps = s.fps?;
     if fps < 5.0 {
         return None;
     }
-    let frame_ms = frame_ms.unwrap_or(1000.0 / fps);
-    let gpu_busy = gpu_pct.is_some_and(|g| g >= 92.0) || gpu_time_ms.is_some_and(|g| g >= 0.85 * frame_ms);
-    if gpu_busy {
+    let frame_ms = s.frame_ms.unwrap_or(1000.0 / fps);
+    let gpu_full = s.gpu_pct.is_some_and(|g| g >= 92.0) || s.gpu_busy_ms.is_some_and(|g| g >= 0.85 * frame_ms);
+    if gpu_full {
         return Some("gpu");
     }
-    if cpu_busy_ms.is_some_and(|c| c >= 0.85 * frame_ms) {
+    let cpu_fills_frame = s.cpu_busy_ms.is_some_and(|c| c >= 0.85 * frame_ms);
+    let thread_flat_out = s.busiest_core_pct.is_none_or(|c| c >= 90.0);
+    if cpu_fills_frame && thread_flat_out {
         return Some("cpu");
     }
-    let gpu_idle = gpu_pct.is_some_and(|g| g < 85.0);
-    let cpu_idle = cpu_busy_ms.is_none_or(|c| c < 0.75 * frame_ms);
-    if gpu_idle && cpu_idle {
+    let gpu_room = match s.gpu_busy_ms {
+        Some(busy) => busy < 0.75 * frame_ms && s.gpu_pct.is_none_or(|g| g < 92.0),
+        None => s.gpu_pct.is_some_and(|g| g < 85.0),
+    };
+    let cpu_room = s.cpu_busy_ms.is_none_or(|c| c < 0.75 * frame_ms) || s.busiest_core_pct.is_some_and(|c| c < 90.0);
+    if gpu_room && cpu_room {
         return Some("capped");
     }
-    gpu_pct.map(|_| "mixed")
+    (s.gpu_pct.is_some() || s.gpu_busy_ms.is_some()).then_some("mixed")
 }
 
 pub fn summarize(limits: &[Option<&'static str>]) -> Verdict {
@@ -194,7 +224,7 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
                     s.avg_cpu_busy_ms, s.avg_gpu_time_ms, s.avg_cpu_pct, s.avg_cpu_max_core_pct, s.avg_process_cpu_pct,
                     s.avg_gpu_pct, s.avg_gpu_clock_mhz, s.max_gpu_temp_c, s.avg_gpu_power_w,
                     s.max_vram_mb, s.max_ram_mb, s.max_process_ram_mb, s.notes, s.tags, s.loading_ms,
-                    COALESCE(s.timeline_pruned, 0), s.avg_cpu_temp_c, s.max_cpu_temp_c
+                    COALESCE(s.timeline_pruned, 0), s.avg_cpu_temp_c, s.max_cpu_temp_c, s.avg_gpu_busy_ms
              FROM sessions s JOIN games g ON g.id = s.game_id WHERE s.id = ?1",
             [session_id],
             |r| {
@@ -242,6 +272,7 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
                     timeline_pruned: r.get::<_, i64>(40)? != 0,
                     avg_cpu_temp_c: r.get(41)?,
                     max_cpu_temp_c: r.get(42)?,
+                    avg_gpu_busy_ms: r.get(43)?,
                 })
             },
         )
@@ -254,7 +285,7 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
                 "SELECT t_ms, fps, displayed_fps, frame_p50_ms, frame_p99_ms, frame_max_ms, stutters,
                         cpu_pct, cpu_max_core_pct, process_cpu_pct, gpu_pct, gpu_clock_mhz, gpu_temp_c,
                         gpu_power_w, vram_used_mb, ram_used_mb, process_ram_mb, cpu_busy_ms, gpu_time_ms,
-                        COALESCE(loading, 0), cpu_temp_c
+                        COALESCE(loading, 0), cpu_temp_c, gpu_busy_ms
                  FROM samples WHERE session_id = ?1 ORDER BY t_ms",
             )
             .map_err(sql_err("Could not read samples"))?;
@@ -282,6 +313,7 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
             s.gpu_time_ms.push(r.get(18).ok().flatten());
             s.loading.push(r.get::<_, i64>(19).unwrap_or(0) != 0);
             s.cpu_temp_c.push(r.get(20).ok().flatten());
+            s.gpu_busy_ms.push(r.get(21).ok().flatten());
         }
     }
     samples.limit = (0..samples.t.len())
@@ -289,13 +321,14 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
             if samples.loading[i] {
                 return None;
             }
-            classify(
-                samples.fps[i],
-                samples.frame_p50_ms[i],
-                samples.gpu_pct[i],
-                samples.cpu_busy_ms[i],
-                samples.gpu_time_ms[i],
-            )
+            classify(&Second {
+                fps: samples.fps[i],
+                frame_ms: samples.frame_p50_ms[i],
+                gpu_pct: samples.gpu_pct[i],
+                gpu_busy_ms: samples.gpu_busy_ms[i],
+                cpu_busy_ms: samples.cpu_busy_ms[i],
+                busiest_core_pct: samples.cpu_max_core_pct[i],
+            })
         })
         .collect();
     let verdict = summarize(&samples.limit);
@@ -367,17 +400,33 @@ pub fn all_tags(conn: &Connection) -> Vec<String> {
 mod tests {
     use super::*;
 
+    fn sec(fps: f64, frame: f64, gpu: Option<f64>, gpu_busy: Option<f64>, cpu_busy: Option<f64>, core: Option<f64>) -> Second {
+        Second { fps: Some(fps), frame_ms: Some(frame), gpu_pct: gpu, gpu_busy_ms: gpu_busy, cpu_busy_ms: cpu_busy, busiest_core_pct: core }
+    }
+
     #[test]
     fn classifies_limits() {
         // 60 fps (16.7 ms), GPU 99 %: GPU-bound.
-        assert_eq!(classify(Some(60.0), Some(16.7), Some(99.0), Some(6.0), Some(16.0)), Some("gpu"));
-        // GPU at 60 %, CPU work fills the frame: CPU-bound.
-        assert_eq!(classify(Some(90.0), Some(11.1), Some(60.0), Some(10.5), Some(6.0)), Some("cpu"));
+        assert_eq!(classify(&sec(60.0, 16.7, Some(99.0), Some(16.0), Some(6.0), Some(60.0))), Some("gpu"));
+        // GPU at 60 %, CPU work fills the frame, one thread flat out: CPU-bound.
+        assert_eq!(classify(&sec(90.0, 11.1, Some(60.0), Some(6.0), Some(10.5), Some(98.0))), Some("cpu"));
         // 120 fps cap with both mostly idle: capped.
-        assert_eq!(classify(Some(120.0), Some(8.33), Some(55.0), Some(4.0), Some(4.5)), Some("capped"));
+        assert_eq!(classify(&sec(120.0, 8.33, Some(55.0), Some(4.5), Some(4.0), Some(50.0))), Some("capped"));
+        // In-game cap / Reflex: CPU busy covers the frame (the sleep), but no
+        // thread is flat out and the GPU only works half the frame: capped.
+        assert_eq!(classify(&sec(152.0, 6.6, Some(88.0), Some(3.4), Some(6.5), Some(72.0))), Some("capped"));
         // Menus / loading: skipped.
-        assert_eq!(classify(Some(2.0), Some(500.0), Some(10.0), None, None), None);
-        assert_eq!(classify(None, None, Some(99.0), None, None), None);
+        assert_eq!(classify(&sec(2.0, 500.0, Some(10.0), None, None, None)), None);
+        assert_eq!(classify(&Second { gpu_pct: Some(99.0), ..Default::default() }), None);
+    }
+
+    #[test]
+    fn sessions_without_gpu_busy_use_gpu_load() {
+        // 1.0.0 sessions: no GPU busy column; GPU at 24 % at a steady 151 fps.
+        assert_eq!(classify(&sec(151.0, 6.6, Some(24.0), None, Some(1.2), Some(68.0))), Some("capped"));
+        assert_eq!(classify(&sec(128.0, 7.8, Some(97.0), None, Some(7.7), Some(80.0))), Some("gpu"));
+        // GPU at 88 % without busy data: not clearly either way.
+        assert_eq!(classify(&sec(140.0, 7.1, Some(88.0), None, Some(7.0), Some(80.0))), Some("mixed"));
     }
 
     #[test]

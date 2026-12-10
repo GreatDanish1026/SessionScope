@@ -39,6 +39,17 @@ function axis(extra = {}) {
  * series: [{ label, color, values, unit, digits, dash, fill, points, width }]
  * x: seconds array. yRange: [min, max] or undefined for auto (min 0).
  */
+/** Round axis top and tick step (1 / 2 / 2.5 / 5 x 10^n, at most 4 steps), so the top line always has a label. */
+export function niceScale(max) {
+  if (!(max > 0)) return { top: 1, step: 0.25 };
+  const base = 10 ** Math.floor(Math.log10(max / 5));
+  for (const m of [1, 2, 2.5, 5, 10, 20]) {
+    const step = m * base;
+    if (max / step <= 4) return { top: Math.ceil(max / step - 1e-9) * step, step };
+  }
+  return { top: max, step: max / 4 };
+}
+
 export default function UChart({ x, series, height = 150, syncKey, yRange, unit = "", showXAxis = false, shade, log = false }) {
   const box = useRef(null);
   const plot = useRef(null);
@@ -87,7 +98,7 @@ export default function UChart({ x, series, height = 150, syncKey, yRange, unit 
         x: { time: false },
         y: log
           ? { distr: 3, log: 10, range: () => yRange }
-          : { range: (u, min, max) => yRange ?? [Math.min(0, min), max > 0 ? max * 1.08 : 1] },
+          : { range: (u, min, max) => yRange ?? [Math.min(0, min), niceScale(max > 0 ? max * 1.05 : 1).top] },
       },
       axes: [
         axis({ show: showXAxis, values: (u, ticks) => ticks.map(formatClock), size: showXAxis ? 28 : 0, grid: { show: false } }),
@@ -104,7 +115,14 @@ export default function UChart({ x, series, height = 150, syncKey, yRange, unit 
                 }
                 return out;
               }
-            : undefined,
+            : yRange
+              ? undefined
+              : (u, i, min, max) => {
+                  const { step } = niceScale(max);
+                  const out = [];
+                  for (let v = Math.max(0, min); v <= max + step * 1e-6; v += step) out.push(+v.toFixed(6));
+                  return out;
+                },
           values: (u, ticks) => ticks.map((t) => (t == null ? "" : Math.abs(t) >= 1000 ? `${(t / 1000).toFixed(1)}k` : `${+t.toFixed(1)}`)),
         }),
       ],

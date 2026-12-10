@@ -595,6 +595,9 @@ impl Worker {
                                 summary.stutter_count,
                                 summary.present_mode.as_deref().unwrap_or("unknown present mode")
                             ));
+                            if summary.late_frames > 0 {
+                                self.log.line(format!("  {} frame(s) arrived after their second closed, left out", summary.late_frames));
+                            }
                             "captured".into()
                         } else {
                             cap.detail.clone().unwrap_or_else(|| "no frames".into())

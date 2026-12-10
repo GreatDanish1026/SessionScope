@@ -156,9 +156,112 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE sessions ADD COLUMN avg_cpu_temp_c REAL;
     ALTER TABLE sessions ADD COLUMN max_cpu_temp_c REAL;
     "#,
+    // 10: GPU busy time per frame (the limit verdict); older sessions are
+    // repaired by `repair_off_screen` after this runs
+    r#"
+    ALTER TABLE samples ADD COLUMN gpu_busy_ms REAL;
+    ALTER TABLE sessions ADD COLUMN avg_gpu_busy_ms REAL;
+    "#,
 ];
 
 const LOADING_MIGRATION: i64 = 7;
+const OFF_SCREEN_MIGRATION: i64 = 10;
+
+/// Repairs sessions recorded by 1.0.0:
+/// - A "frame" over a second long in a second whose previous second was
+///   fully covered by presents cannot be a stall: the game kept rendering
+///   while nothing reached the screen (another window over it). Its time
+///   becomes the second's 99th percentile, its stutter is dropped and the
+///   histogram, lows and stutter count are re-scored.
+/// - The loading time is recounted from the stored seconds (late frames could
+///   count a second twice).
+fn repair_off_screen(conn: &Connection) -> rusqlite::Result<()> {
+    use crate::framestats::{Histogram, OFF_SCREEN_GAP_MS};
+    let ids: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT DISTINCT session_id FROM samples WHERE frames IS NOT NULL")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for id in ids {
+        type Row = (i64, i64, f64, f64, f64, f64, i64, bool);
+        let rows: Vec<Row> = {
+            let mut stmt = conn.prepare(
+                "SELECT t_ms, frames, fps, frame_p50_ms, frame_p99_ms, frame_max_ms, COALESCE(stutters, 0), COALESCE(loading, 0) != 0
+                 FROM samples WHERE session_id = ?1 AND frames > 0 AND fps > 0 AND frame_max_ms IS NOT NULL ORDER BY t_ms",
+            )?;
+            let rows = stmt.query_map([id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
+            })?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let mut fixed: Vec<(f64, f64)> = Vec::new(); // (old max, new) of gameplay seconds
+        let mut stutters_removed = 0i64;
+        for pair in rows.windows(2) {
+            let (prev, row) = (&pair[0], &pair[1]);
+            let (t, _frames, fps, p50, p99, max, stutters, loading) = *row;
+            // fps counts presents: the game kept presenting at this pace.
+            let present_ms = 1000.0 / fps;
+            let prev_covered = prev.0 == t - 1000 && prev.1 as f64 * 1000.0 / prev.2 >= 800.0;
+            if max <= OFF_SCREEN_GAP_MS || present_ms >= OFF_SCREEN_GAP_MS || !prev_covered {
+                continue;
+            }
+            // A second holding only the gap (one frame) takes the present pace.
+            let fix = |v: f64| if v < OFF_SCREEN_GAP_MS { v } else { present_ms };
+            let (p50, new_max) = (fix(p50), fix(p99));
+            conn.execute(
+                "UPDATE samples SET frame_p50_ms = ?3, frame_p99_ms = ?4, frame_max_ms = ?4, stutters = ?5
+                 WHERE session_id = ?1 AND t_ms = ?2",
+                rusqlite::params![id, t, p50, new_max, (stutters - 1).max(0)],
+            )?;
+            if !loading {
+                fixed.push((max, new_max));
+                if stutters > 0 {
+                    stutters_removed += 1;
+                }
+            }
+        }
+        let loading_s: i64 =
+            conn.query_row("SELECT COUNT(*) FROM samples WHERE session_id = ?1 AND loading = 1", [id], |r| r.get(0))?;
+        conn.execute("UPDATE sessions SET loading_ms = ?2 WHERE id = ?1", rusqlite::params![id, loading_s * 1000])?;
+        if fixed.is_empty() {
+            continue;
+        }
+        let stored: Option<(Vec<u8>, i64, f64)> = conn
+            .query_row(
+                "SELECT counts, overflow_count, overflow_sum_ms FROM frame_histograms WHERE session_id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok();
+        let (low1, low01, p99) = match stored {
+            Some((blob, count, sum)) => {
+                let mut h = Histogram::from_blob(&blob, count.max(0) as u64, sum);
+                for (old, new) in &fixed {
+                    h.remove(*old, 1);
+                    h.add(*new);
+                }
+                conn.execute(
+                    "UPDATE frame_histograms SET counts = ?2, overflow_count = ?3, overflow_sum_ms = ?4 WHERE session_id = ?1",
+                    rusqlite::params![id, h.counts_blob(), h.overflow_count as i64, h.overflow_sum_ms],
+                )?;
+                (
+                    h.worst_average_ms(0.01).map(|v| 1000.0 / v),
+                    h.worst_average_ms(0.001).map(|v| 1000.0 / v),
+                    h.percentile_ms(0.99),
+                )
+            }
+            None => (None, None, None),
+        };
+        conn.execute(
+            "UPDATE sessions SET stutter_count = MAX(0, stutter_count - ?2),
+                 low_1pct_fps = COALESCE(?3, low_1pct_fps), low_01pct_fps = COALESCE(?4, low_01pct_fps),
+                 p99_frame_ms = COALESCE(?5, p99_frame_ms)
+             WHERE id = ?1",
+            rusqlite::params![id, stutters_removed, low1, low01, p99],
+        )?;
+    }
+    Ok(())
+}
 
 /// Marks loading seconds in sessions recorded before migration 7 and
 /// re-scores their lows, stutters and average without them. Frames of a
@@ -289,6 +392,9 @@ fn migrate(conn: &mut Connection) -> Result<(), String> {
             .map_err(|e| format!("Migration {version} failed: {e}"))?;
         if version == LOADING_MIGRATION {
             backfill_loading(&tx).map_err(|e| format!("Re-scoring sessions without loading screens failed: {e}"))?;
+        }
+        if version == OFF_SCREEN_MIGRATION {
+            repair_off_screen(&tx).map_err(|e| format!("Repairing off-screen frame times failed: {e}"))?;
         }
         tx.pragma_update(None, "user_version", version)
             .map_err(|e| format!("Could not record migration {version}: {e}"))?;

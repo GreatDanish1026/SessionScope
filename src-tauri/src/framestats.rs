@@ -53,6 +53,7 @@ pub struct Columns {
     between_display: Option<usize>,
     cpu_busy: Option<usize>,
     gpu_time: Option<usize>,
+    gpu_busy: Option<usize>,
 }
 
 impl Columns {
@@ -70,6 +71,7 @@ impl Columns {
             between_display: find("MsBetweenDisplayChange"),
             cpu_busy: find("MsCPUBusy"),
             gpu_time: find("MsGPUTime"),
+            gpu_busy: find("MsGPUBusy"),
         })
     }
 }
@@ -83,7 +85,10 @@ pub struct Frame {
     /// None when the frame was never displayed (dropped).
     pub displayed_ms: Option<f64>,
     pub cpu_busy_ms: Option<f64>,
+    /// First to last GPU work of the frame, idle gaps included.
     pub gpu_time_ms: Option<f64>,
+    /// Time the GPU actually worked on the frame.
+    pub gpu_busy_ms: Option<f64>,
     pub runtime: Option<String>,
     pub present_mode: Option<String>,
     /// True for frames the driver or a frame generator inserted.
@@ -117,6 +122,7 @@ pub fn parse_row(columns: &Columns, line: &str) -> Option<Frame> {
         displayed_ms: number(&fields, columns.between_display).filter(|v| *v > 0.0),
         cpu_busy_ms: number(&fields, columns.cpu_busy),
         gpu_time_ms: number(&fields, columns.gpu_time),
+        gpu_busy_ms: number(&fields, columns.gpu_busy),
         runtime: text(&fields, columns.runtime),
         present_mode: text(&fields, columns.present_mode),
         generated: frame_type.is_some_and(|t| t != "Application" && t != "NotSet"),
@@ -137,6 +143,7 @@ pub struct SecondSample {
     pub frame_max_ms: f64,
     pub cpu_busy_ms: Option<f64>,
     pub gpu_time_ms: Option<f64>,
+    pub gpu_busy_ms: Option<f64>,
     pub stutters: u32,
     /// Loading / not gameplay (see `loading_flags`): left out of the summary.
     pub loading: bool,
@@ -159,6 +166,9 @@ pub struct SessionSummary {
     pub present_runtime: Option<String>,
     pub avg_cpu_busy_ms: Option<f64>,
     pub avg_gpu_time_ms: Option<f64>,
+    pub avg_gpu_busy_ms: Option<f64>,
+    /// Frames that arrived after their second was closed (left out).
+    pub late_frames: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -289,6 +299,18 @@ fn is_stutter(frame_ms: f64, reference_ms: f64) -> bool {
     frame_ms > reference_ms * 2.5 && frame_ms > reference_ms + 10.0
 }
 
+/// A gap between display changes longer than this, while the game kept
+/// presenting at its normal pace, means the game was not on screen (another
+/// window over it, alt-tab): not a stall the player saw.
+pub const OFF_SCREEN_GAP_MS: f64 = 1000.0;
+
+/// Pacing value of one displayed frame: the display interval, unless that
+/// interval only spans time the game was off screen.
+fn display_pacing(f: &Frame) -> Option<f64> {
+    let shown = f.displayed_ms?;
+    Some(if shown > OFF_SCREEN_GAP_MS && f.frame_ms < OFF_SCREEN_GAP_MS { f.frame_ms } else { shown })
+}
+
 pub struct SessionFrames {
     session_start_ms: i64,
     /// wall-clock ms minus PresentMon's TimeInMs; reset for every capture stream.
@@ -316,6 +338,11 @@ pub struct SessionFrames {
     stutters: u64,
     cpu: Mean,
     gpu: Mean,
+    gpu_busy: Mean,
+    /// Newest second already closed: frames for it or earlier that arrive
+    /// late are left out (re-closing it would count it twice).
+    closed_through: Option<i64>,
+    late_frames: u64,
     modes: HashMap<String, u64>,
     runtimes: HashMap<String, u64>,
     last_frame_wall_ms: Option<i64>,
@@ -350,6 +377,9 @@ impl SessionFrames {
             stutters: 0,
             cpu: Mean::default(),
             gpu: Mean::default(),
+            gpu_busy: Mean::default(),
+            closed_through: None,
+            late_frames: 0,
             modes: HashMap::new(),
             runtimes: HashMap::new(),
             last_frame_wall_ms: None,
@@ -378,7 +408,7 @@ impl SessionFrames {
             .as_ref()
             .is_none_or(|(pid, chain)| *pid == frame.pid && *chain == frame.swap_chain);
         if follows {
-            let pacing = if self.display_pacing { frame.displayed_ms } else { Some(frame.frame_ms) };
+            let pacing = if self.display_pacing { display_pacing(&frame) } else { Some(frame.frame_ms) };
             if let Some(ms) = pacing.or(if self.main_chain.is_none() { Some(frame.frame_ms) } else { None }) {
                 if self.recent.len() == RECENT {
                     self.recent.pop_front();
@@ -387,6 +417,10 @@ impl SessionFrames {
             }
         }
         let second = (at - self.session_start_ms) / 1000;
+        if self.closed_through.is_some_and(|c| second <= c) {
+            self.late_frames += 1;
+            return;
+        }
         self.open.entry(second).or_default().push(frame);
     }
 
@@ -428,6 +462,7 @@ impl SessionFrames {
         ready.sort_unstable();
         for second in ready {
             let frames = self.open.remove(&second).unwrap_or_default();
+            self.closed_through = Some(self.closed_through.map_or(second, |c| c.max(second)));
             self.close_second(second, frames);
         }
     }
@@ -483,7 +518,9 @@ impl SessionFrames {
         // generation (real + generated frame presented back to back: 0.8 ms /
         // 16 ms pairs at an even 120 fps on screen). Without display data
         // (tracking off, most frames dropped) fall back to present intervals.
-        let shown: Vec<f64> = main.iter().filter_map(|f| f.displayed_ms).collect();
+        // A display gap that only spans time off screen uses the present
+        // interval instead (see `display_pacing`).
+        let shown: Vec<f64> = main.iter().filter_map(|f| display_pacing(f)).collect();
         self.display_pacing = shown.len() * 2 >= main.len();
         self.main_chain = Some((pid, chain.clone()));
         let mut pacing: Vec<f64> = if self.display_pacing {
@@ -500,12 +537,15 @@ impl SessionFrames {
         let mut displayed = Mean::default();
         let mut cpu = Mean::default();
         let mut gpu = Mean::default();
+        let mut gpu_busy = Mean::default();
         for f in &main {
             displayed.add(f.displayed_ms);
             cpu.add(f.cpu_busy_ms);
             gpu.add(f.gpu_time_ms);
+            gpu_busy.add(f.gpu_busy_ms);
             self.cpu.add(f.cpu_busy_ms);
             self.gpu.add(f.gpu_time_ms);
+            self.gpu_busy.add(f.gpu_busy_ms);
             if f.displayed_ms.is_some() {
                 self.displayed += 1;
             }
@@ -534,6 +574,7 @@ impl SessionFrames {
             frame_max_ms: *pacing.last().unwrap_or(&0.0),
             cpu_busy_ms: cpu.get(),
             gpu_time_ms: gpu.get(),
+            gpu_busy_ms: gpu_busy.get(),
             stutters,
             loading: false,
         };
@@ -578,6 +619,8 @@ impl SessionFrames {
             present_runtime: most_common(&self.runtimes),
             avg_cpu_busy_ms: self.cpu.get(),
             avg_gpu_time_ms: self.gpu.get(),
+            avg_gpu_busy_ms: self.gpu_busy.get(),
+            late_frames: self.late_frames,
         }
     }
 }
@@ -603,6 +646,7 @@ mod tests {
             displayed_ms: Some(ms),
             cpu_busy_ms: Some(4.0),
             gpu_time_ms: Some(8.0),
+            gpu_busy_ms: Some(7.5),
             runtime: Some("DXGI".into()),
             present_mode: Some("Hardware: Independent Flip".into()),
             generated: false,
@@ -618,6 +662,7 @@ mod tests {
         assert_eq!(f.displayed_ms, Some(16.7));
         assert_eq!(f.cpu_busy_ms, Some(5.0));
         assert_eq!(f.gpu_time_ms, Some(8.0));
+        assert_eq!(f.gpu_busy_ms, Some(7.5));
         assert!(!f.generated);
         let dropped = parse_row(&cols, &row(100, "0xA", 70.0, 16.6, "NA")).unwrap();
         assert_eq!(dropped.displayed_ms, None);
@@ -793,5 +838,71 @@ mod tests {
         assert_eq!(h.total(), 100);
         assert_eq!(h.worst_average_ms(0.01), Some(400.0));
         assert_eq!(h.counts_blob().len(), BUCKETS * 4);
+    }
+
+    #[test]
+    fn late_frames_never_reopen_a_closed_second() {
+        let mut s = SessionFrames::new(0);
+        for second in 0..4i64 {
+            for i in 0..100 {
+                s.push(frame(1, "a", (second * 1000 + i * 10) as f64, 10.0), second * 1000 + i * 10);
+            }
+        }
+        s.close_until(3_000, 0); // closes seconds 0..2
+        // A late batch for second 1 arrives after it closed.
+        for i in 0..40 {
+            s.push(frame(1, "a", 1_000.0 + i as f64 * 10.0, 10.0), 3_100);
+        }
+        s.close_all();
+        let samples = s.take_samples();
+        let summary = s.summary();
+        assert_eq!(samples.len(), 4, "second 1 is not closed twice");
+        assert_eq!(samples[1].frames, 100);
+        assert_eq!(summary.late_frames, 40);
+        assert_eq!(summary.frames_presented, 400);
+        // Seconds 0 and 3 (session edges) are loading; 1 and 2 are gameplay.
+        assert_eq!(summary.loading_seconds, 2);
+    }
+
+    #[test]
+    fn display_gap_while_off_screen_is_not_a_stutter() {
+        let mut s = SessionFrames::new(0);
+        let mut t = 0.0;
+        for second in 0..5 {
+            for i in 0..100 {
+                let mut f = frame(1, "a", t, 10.0);
+                // Second 2: the game kept presenting but nothing reached the
+                // screen for 8.7 s (another window over it).
+                if second == 2 && i == 50 {
+                    f.displayed_ms = Some(8_740.0);
+                }
+                s.push(f, t as i64);
+                t += 10.0;
+            }
+        }
+        s.close_all();
+        let samples = s.take_samples();
+        assert!(samples.iter().all(|x| x.frame_max_ms < 11.0), "{:?}", samples.iter().map(|x| x.frame_max_ms).collect::<Vec<_>>());
+        assert_eq!(s.summary().stutter_count, 0);
+        assert_eq!(s.histogram().overflow_count, 0);
+    }
+
+    #[test]
+    fn a_real_long_stall_still_counts() {
+        let mut s = SessionFrames::new(0);
+        let mut t = 0.0;
+        for second in 0..5 {
+            for i in 0..100 {
+                // Second 2 ends in a 1.5 s hang: presents stop too.
+                let ms = if second == 2 && i == 99 { 1_500.0 } else { 10.0 };
+                t += ms;
+                s.push(frame(1, "a", t, ms), t as i64);
+            }
+        }
+        s.close_all();
+        let samples = s.take_samples();
+        // Kept as a 1.5 s frame (the second without frames it leaves makes its
+        // neighbours count as loading, as before).
+        assert!(samples.iter().any(|x| x.frame_max_ms == 1_500.0));
     }
 }

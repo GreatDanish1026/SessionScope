@@ -1,6 +1,6 @@
 [package]
 name = "sessionscope"
-version = "1.0.0"
+version = "1.0.1"
 description = "Automatic per-session game performance tracking for Windows."
 authors = ["GreatDanish"]
 license = "MIT"
