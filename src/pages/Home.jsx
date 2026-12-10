@@ -146,16 +146,18 @@ function HardwareRow({ session }) {
   if (!sys) return null;
   const gpu = sys.gpu ?? {};
   const proc = session.process ?? {};
+  // Windows' own GPU counters (AMD, Intel) have no power draw or clock.
+  const hasPower = sys.gpuSource !== "Windows";
   return (
     <div className="relative mt-5">
-      <div className="grid grid-cols-6 gap-3">
+      <div className={`grid ${hasPower ? "grid-cols-6" : "grid-cols-5"} gap-3`}>
         <HwTile
           label="GPU"
           color="var(--metric-gpu)"
           value={fmt(gpu.pct)}
           unit="%"
           meter={gpu.pct}
-          detail={gpu.clockMhz != null ? `${fmt(gpu.clockMhz)} MHz` : null}
+          detail={gpu.clockMhz != null ? `${fmt(gpu.clockMhz)} MHz` : sys.gpuName ?? null}
         />
         <HwTile
           label="GPU temp"
@@ -165,7 +167,7 @@ function HardwareRow({ session }) {
           meter={gpu.tempC != null ? (gpu.tempC / 90) * 100 : null}
           detail={gpu.fanPct != null ? `fan ${fmt(gpu.fanPct)}%` : null}
         />
-        <HwTile label="GPU power" color="var(--metric-power)" value={fmt(gpu.powerW)} unit="W" />
+        {hasPower && <HwTile label="GPU power" color="var(--metric-power)" value={fmt(gpu.powerW)} unit="W" />}
         <HwTile label="VRAM" color="var(--metric-vram)" value={gb(gpu.vramUsedMb)} unit="GB" />
         <HwTile
           label="CPU"

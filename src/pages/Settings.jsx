@@ -4,6 +4,7 @@ import { AlertTriangle, ArrowUpCircle, BellRing, CheckCircle2, Database, Externa
 import { formatWhen } from "../lib/format";
 import {
   getCpuTempStatus,
+  getGpuSources,
   getDataInfo,
   joinPerfLogUsers,
   onEvent,
@@ -129,6 +130,40 @@ const HELPER_PROBLEMS = {
   unsupported: "This CPU is not supported yet.",
   "driver-error": "PawnIO refused the request. Your account may not be an administrator.",
 };
+
+const SOURCE_DETAIL = {
+  NVML: "every reading",
+  Windows: "load, VRAM, temperature",
+};
+
+function GpuSources() {
+  const [gpus, setGpus] = useState(null);
+  useEffect(() => {
+    getGpuSources().then(setGpus, console.error);
+  }, []);
+  if (!gpus) return null;
+  return (
+    <Row
+      title="GPU readings"
+      detail={
+        gpus.length
+          ? "Readings follow the GPU the game draws on. NVIDIA cards are read through the NVIDIA driver; others through Windows, which has no clock speed or power draw."
+          : "No GPU found: GPU readings are off."
+      }
+    >
+      <div className="flex flex-col items-end gap-1 text-right">
+        {gpus.map((g, i) => (
+          <div key={i} className="text-sm">
+            <span className="font-medium">{g.name}</span>
+            <span className="ml-2 text-xs text-[var(--color-ink-3)]">
+              {g.source === "NVML" ? "NVIDIA driver" : "Windows"} · {SOURCE_DETAIL[g.source]}
+            </span>
+          </div>
+        ))}
+      </div>
+    </Row>
+  );
+}
 
 export function CpuTemperature() {
   const [status, setStatus] = useState(null);
@@ -469,6 +504,7 @@ export default function Settings({ settings, status, onChanged, overlay, onOverl
           </button>
         </Row>
         <CaptureRights settings={settings} onChanged={onChanged} />
+        <GpuSources />
         <CpuTemperature />
         <Row
           title="Notify when a session ends"

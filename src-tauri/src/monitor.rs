@@ -191,6 +191,8 @@ struct GameCapture {
     pending_frames: Vec<SecondSample>,
     pending_hw: Vec<HwSample>,
     hw: Option<(SystemReading, ProcessReading)>,
+    /// GPU name last written to this session (it follows the GPU in use).
+    gpu_recorded: Option<String>,
     last_flush: Instant,
     last_summary: Instant,
 }
@@ -208,6 +210,7 @@ impl GameCapture {
             pending_frames: Vec::new(),
             pending_hw: Vec::new(),
             hw: None,
+            gpu_recorded: None,
             last_flush: Instant::now(),
             last_summary: Instant::now(),
         }
@@ -242,9 +245,9 @@ impl Worker {
         };
 
         let mut telemetry = Telemetry::new();
-        let hw = HwInfo {
-            gpu: telemetry.gpu_name(),
-            driver: telemetry.gpu_driver(),
+        let mut hw = HwInfo {
+            gpu: telemetry.gpu().map(|g| g.name.clone()),
+            driver: telemetry.gpu().and_then(|g| g.driver.clone()),
             cpu: telemetry::cpu_name(),
         };
         self.log.line(format!("Telemetry: {}; CPU {}", telemetry.gpu_status(), hw.cpu.as_deref().unwrap_or("unknown")));
@@ -305,7 +308,21 @@ impl Worker {
                 keep
             });
             // Hardware: system-wide once, the game's own process per game.
-            let system = (!live.is_empty()).then(|| telemetry.system());
+            let game_pids: Vec<u32> = observations
+                .iter()
+                .filter(|o| live_ids.contains(&o.game_id))
+                .map(|o| o.pid)
+                .chain(live.iter().map(|g| g.pid))
+                .collect();
+            let system = (!live.is_empty()).then(|| telemetry.system(&game_pids));
+            // The GPU read follows the one the games draw on.
+            if let Some(g) = telemetry.gpu() {
+                if hw.gpu.as_deref() != Some(g.name.as_str()) {
+                    self.log.line(format!("GPU in use: {} ({})", g.name, g.source));
+                    hw.gpu = Some(g.name.clone());
+                    hw.driver = g.driver.clone();
+                }
+            }
             telemetry.retain_processes(&live.iter().map(|g| g.pid).collect::<Vec<_>>());
             for game in &live {
                 let cap = captures
@@ -330,6 +347,12 @@ impl Worker {
                         });
                     }
                     cap.hw = Some((system.clone(), process));
+                }
+                if let Some(session_id) = sessions.get(&game.game_id) {
+                    if cap.gpu_recorded != hw.gpu && hw.gpu.is_some() {
+                        games::set_session_hardware(&conn, *session_id, hw.gpu.as_deref(), hw.driver.as_deref(), hw.cpu.as_deref());
+                        cap.gpu_recorded = hw.gpu.clone();
+                    }
                 }
                 self.drain(&conn, cap, sessions.get(&game.game_id).copied(), now);
             }

@@ -36,6 +36,9 @@ pub struct SystemReading {
     pub cpu_temp_c: Option<f64>,
     pub ram_used_mb: Option<f64>,
     pub gpu: GpuReading,
+    /// The GPU these readings are from, and "NVML" or "Windows".
+    pub gpu_name: Option<String>,
+    pub gpu_source: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -72,8 +75,26 @@ pub fn throttle_label(bits: u64) -> Option<&'static str> {
     }
 }
 
+/// The GPU being read and where its numbers come from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GpuChoice {
+    pub name: String,
+    pub driver: Option<String>,
+    /// "NVML" (NVIDIA's driver library, every field) or "Windows" (load,
+    /// VRAM, temperature and memory clock from Windows, any vendor).
+    pub source: &'static str,
+    luid: Option<u64>,
+    nvml_index: Option<usize>,
+}
+
 pub struct Telemetry {
-    gpu: Option<nvml::Nvml>,
+    nvml: Option<nvml::Nvml>,
+    windows: crate::gpu::WinGpu,
+    /// Adapter the games used last; kept while they show no GPU work.
+    game_luid: Option<u64>,
+    /// The processes that showed that adapter's work.
+    game_luid_pids: Vec<u32>,
+    choice: Option<GpuChoice>,
     cores: cpu::Cores,
     processes: std::collections::HashMap<u32, (u64, Instant)>,
     logical_cpus: usize,
@@ -84,32 +105,118 @@ impl Telemetry {
     pub fn new() -> Self {
         let cores = cpu::Cores::new();
         let logical_cpus = cores.count().max(1);
-        Telemetry { gpu: nvml::Nvml::load(), cores, processes: Default::default(), logical_cpus, sensors: crate::sensors::Reader::new() }
+        let mut t = Telemetry {
+            nvml: nvml::Nvml::load(),
+            windows: crate::gpu::WinGpu::new(),
+            game_luid: None,
+            game_luid_pids: Vec::new(),
+            choice: None,
+            cores,
+            processes: Default::default(),
+            logical_cpus,
+            sensors: crate::sensors::Reader::new(),
+        };
+        t.choice = t.choose(None);
+        t
     }
 
-    pub fn gpu_name(&self) -> Option<String> {
-        self.gpu.as_ref().map(|g| g.name.clone())
-    }
-
-    pub fn gpu_driver(&self) -> Option<String> {
-        self.gpu.as_ref().and_then(|g| g.driver.clone())
-    }
-
-    pub fn gpu_status(&self) -> String {
-        match &self.gpu {
-            Some(g) => format!("{} (NVML, driver {})", g.name, g.driver.as_deref().unwrap_or("?")),
-            None => "No NVIDIA GPU found: GPU telemetry off".into(),
+    /// Picks the adapter (the game's, else the one with the most memory) and
+    /// its source: NVML when it is an NVIDIA card NVML can see, else Windows.
+    fn choose(&mut self, luid: Option<u64>) -> Option<GpuChoice> {
+        let adapter = match luid {
+            Some(luid) => self.windows.adapter(luid).cloned(),
+            None => self.windows.primary().cloned(),
+        };
+        let nvml_index = match (&self.nvml, &adapter) {
+            (Some(n), Some(a)) if a.vendor == crate::gpu::VENDOR_NVIDIA => n.find(a.bus, &a.name),
+            (Some(_), Some(_)) => None,
+            // Windows lists no adapters: NVML alone, as before.
+            (Some(n), None) => Some(n.largest()),
+            (None, _) => None,
+        };
+        match (nvml_index, adapter) {
+            (Some(i), adapter) => {
+                let n = self.nvml.as_ref()?;
+                Some(GpuChoice {
+                    name: n.devices[i].name.clone(),
+                    driver: n.driver.clone(),
+                    source: "NVML",
+                    luid: adapter.map(|a| a.luid),
+                    nvml_index: Some(i),
+                })
+            }
+            (None, Some(a)) => Some(GpuChoice { name: a.name, driver: a.driver, source: "Windows", luid: Some(a.luid), nvml_index: None }),
+            (None, None) => None,
         }
     }
 
-    pub fn system(&mut self) -> SystemReading {
+    /// The GPU currently read (the game's once it has drawn something).
+    pub fn gpu(&self) -> Option<&GpuChoice> {
+        self.choice.as_ref()
+    }
+
+    pub fn gpu_status(&self) -> String {
+        let mut parts: Vec<String> = gpu_sources(self.nvml.as_ref(), &self.windows.adapters)
+            .into_iter()
+            .map(|g| format!("{} ({}, driver {})", g.name, g.source, g.driver.as_deref().unwrap_or("?")))
+            .collect();
+        if !self.windows.has_counters() {
+            parts.push("GPU performance counters unavailable".into());
+        }
+        if parts.is_empty() {
+            "No GPU found: GPU telemetry off".into()
+        } else {
+            parts.join("; ")
+        }
+    }
+
+    /// System-wide readings. `game_pids` are the running games' processes:
+    /// the GPU they draw on is the one read.
+    pub fn system(&mut self, game_pids: &[u32]) -> SystemReading {
         let (cpu_pct, cpu_max_core_pct) = self.cores.sample().unzip();
+        let usage = self.windows.sample(game_pids);
+        if usage.busiest_for_pids.is_some() {
+            self.game_luid = usage.busiest_for_pids;
+            self.game_luid_pids = game_pids.to_vec();
+        } else if !game_pids.iter().any(|p| self.game_luid_pids.contains(p)) {
+            // Other games now: the last game's GPU says nothing about them.
+            self.game_luid = None;
+            self.game_luid_pids.clear();
+        }
+        // With several GPUs, a game that has drawn nothing yet could be on
+        // any of them: no GPU readings until it does, rather than another
+        // card's numbers in its session.
+        let known = self.game_luid.is_some() || game_pids.is_empty() || self.windows.adapters.len() <= 1;
+        if let Some(luid) = self.game_luid {
+            if self.choice.as_ref().map_or(true, |c| c.luid != Some(luid)) {
+                if let Some(choice) = self.choose(Some(luid)) {
+                    self.choice = Some(choice);
+                }
+            }
+        }
+        let choice = self.choice.as_ref().filter(|_| known);
+        let gpu = match choice {
+            Some(GpuChoice { nvml_index: Some(i), .. }) => self.nvml.as_ref().map(|n| n.read(*i)).unwrap_or_default(),
+            Some(GpuChoice { luid: Some(luid), .. }) => {
+                let perf = self.windows.perf(*luid);
+                GpuReading {
+                    pct: usage.load_pct.get(luid).copied(),
+                    vram_used_mb: usage.vram_mb.get(luid).copied(),
+                    temp_c: perf.temp_c,
+                    mem_clock_mhz: perf.mem_clock_mhz,
+                    ..Default::default()
+                }
+            }
+            _ => GpuReading::default(),
+        };
         SystemReading {
             cpu_pct,
             cpu_max_core_pct,
             cpu_temp_c: self.sensors.read().filter(|r| r.age_ms < 3000).and_then(|r| r.cpu_c),
             ram_used_mb: cpu::ram_used_mb(),
-            gpu: self.gpu.as_ref().map(|g| g.read()).unwrap_or_default(),
+            gpu,
+            gpu_name: choice.map(|c| c.name.clone()),
+            gpu_source: choice.map(|c| c.source.to_string()),
         }
     }
 
@@ -133,6 +240,41 @@ impl Telemetry {
     pub fn retain_processes(&mut self, pids: &[u32]) {
         self.processes.retain(|pid, _| pids.contains(pid));
     }
+}
+
+/// A GPU and where SessionScope reads it from.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuSource {
+    pub name: String,
+    /// "NVML" or "Windows".
+    pub source: &'static str,
+    pub driver: Option<String>,
+}
+
+fn gpu_sources(nvml: Option<&nvml::Nvml>, adapters: &[crate::gpu::Adapter]) -> Vec<GpuSource> {
+    let mut out: Vec<GpuSource> = adapters
+        .iter()
+        .map(|a| {
+            let on_nvml = a.vendor == crate::gpu::VENDOR_NVIDIA && nvml.is_some_and(|n| n.find(a.bus, &a.name).is_some());
+            if on_nvml {
+                GpuSource { name: a.name.clone(), source: "NVML", driver: nvml.and_then(|n| n.driver.clone()) }
+            } else {
+                GpuSource { name: a.name.clone(), source: "Windows", driver: a.driver.clone() }
+            }
+        })
+        .collect();
+    if out.is_empty() {
+        if let Some(n) = nvml {
+            out.extend(n.devices.iter().map(|d| GpuSource { name: d.name.clone(), source: "NVML", driver: n.driver.clone() }));
+        }
+    }
+    out
+}
+
+/// The PC's GPUs and their reading source (loads NVML briefly; for Settings).
+pub fn describe_gpus() -> Vec<GpuSource> {
+    gpu_sources(nvml::Nvml::load().as_ref(), &crate::gpu::WinGpu::adapters_only().adapters)
 }
 
 pub fn cpu_name() -> Option<String> {
@@ -279,6 +421,18 @@ mod nvml {
 
     #[repr(C)]
     #[derive(Default)]
+    struct PciInfo {
+        bus_id_legacy: [c_char; 16],
+        domain: u32,
+        bus: u32,
+        device: u32,
+        pci_device_id: u32,
+        pci_subsystem_id: u32,
+        bus_id: [c_char; 32],
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
     struct Memory {
         total: u64,
         free: u64,
@@ -296,11 +450,18 @@ mod nvml {
         throttle: Option<unsafe extern "C" fn(Device, *mut u64) -> Ret>,
     }
 
+    pub struct NvDevice {
+        device: Device,
+        pub name: String,
+        /// PCI (bus, device), to match the Windows adapter.
+        pub bus: Option<(u32, u32)>,
+        pub total_mb: f64,
+    }
+
     pub struct Nvml {
         module: HMODULE,
         api: Api,
-        device: Device,
-        pub name: String,
+        pub devices: Vec<NvDevice>,
         pub driver: Option<String>,
     }
 
@@ -370,13 +531,15 @@ mod nvml {
             let name_fn: unsafe extern "C" fn(Device, *mut c_char, u32) -> Ret = symbol(module, "nvmlDeviceGetName")?;
             let driver_fn: Option<unsafe extern "C" fn(*mut c_char, u32) -> Ret> = symbol(module, "nvmlSystemGetDriverVersion");
 
-            // Several NVIDIA GPUs: watch the one with the most memory (the gaming card).
+            let pci_fn: Option<unsafe extern "C" fn(Device, *mut PciInfo) -> Ret> =
+                symbol(module, "nvmlDeviceGetPciInfo_v3").or_else(|| symbol(module, "nvmlDeviceGetPciInfo_v2"));
+
             let mut count = 0u32;
             if count_fn(&mut count) != 0 || count == 0 {
                 shutdown();
                 return None;
             }
-            let mut best: Option<(u64, Device)> = None;
+            let mut devices = Vec::new();
             for i in 0..count {
                 let mut device: Device = std::ptr::null_mut();
                 if by_index(i, &mut device) != 0 {
@@ -384,25 +547,45 @@ mod nvml {
                 }
                 let mut memory = Memory::default();
                 let total = if (api.memory)(device, &mut memory) == 0 { memory.total } else { 0 };
-                if best.map_or(true, |(t, _)| total > t) {
-                    best = Some((total, device));
-                }
+                let mut name = [0 as c_char; 96];
+                let name = if name_fn(device, name.as_mut_ptr(), name.len() as u32) == 0 { text(&name) } else { "NVIDIA GPU".into() };
+                let bus = pci_fn.and_then(|f| {
+                    let mut pci = PciInfo::default();
+                    (f(device, &mut pci) == 0).then_some((pci.bus, pci.device))
+                });
+                devices.push(NvDevice { device, name, bus, total_mb: total as f64 / 1_048_576.0 });
             }
-            let Some((_, device)) = best else {
+            if devices.is_empty() {
                 shutdown();
                 return None;
-            };
-            let mut name = [0 as c_char; 96];
-            let name = if name_fn(device, name.as_mut_ptr(), name.len() as u32) == 0 { text(&name) } else { "NVIDIA GPU".into() };
+            }
             let driver = driver_fn.and_then(|f| {
                 let mut buffer = [0 as c_char; 96];
                 (f(buffer.as_mut_ptr(), buffer.len() as u32) == 0).then(|| text(&buffer))
             });
-            Some(Nvml { module, api, device, name, driver })
+            Some(Nvml { module, api, devices, driver })
         }
 
-        pub fn read(&self) -> GpuReading {
-            let d = self.device;
+        /// The device with the most memory (the gaming card), when nothing
+        /// says which GPU the game uses.
+        pub fn largest(&self) -> usize {
+            (0..self.devices.len()).max_by(|&a, &b| self.devices[a].total_mb.total_cmp(&self.devices[b].total_mb)).unwrap_or(0)
+        }
+
+        /// The device on this PCI bus, else the only one with this name.
+        pub fn find(&self, bus: Option<(u32, u32)>, name: &str) -> Option<usize> {
+            if let Some(bus) = bus {
+                if let Some(i) = self.devices.iter().position(|d| d.bus == Some(bus)) {
+                    return Some(i);
+                }
+            }
+            let named: Vec<usize> = (0..self.devices.len()).filter(|&i| self.devices[i].name == name).collect();
+            (named.len() == 1).then(|| named[0])
+        }
+
+        pub fn read(&self, index: usize) -> GpuReading {
+            let Some(dev) = self.devices.get(index) else { return GpuReading::default() };
+            let d = dev.device;
             let api = &self.api;
             unsafe {
                 let u32_of = |f: &dyn Fn(*mut u32) -> Ret| {
@@ -441,15 +624,24 @@ mod nvml {
 #[cfg(not(windows))]
 mod nvml {
     use super::GpuReading;
-    pub struct Nvml {
+    pub struct NvDevice {
         pub name: String,
+    }
+    pub struct Nvml {
+        pub devices: Vec<NvDevice>,
         pub driver: Option<String>,
     }
     impl Nvml {
         pub fn load() -> Option<Nvml> {
             None
         }
-        pub fn read(&self) -> GpuReading {
+        pub fn largest(&self) -> usize {
+            0
+        }
+        pub fn find(&self, _: Option<(u32, u32)>, _: &str) -> Option<usize> {
+            None
+        }
+        pub fn read(&self, _: usize) -> GpuReading {
             GpuReading::default()
         }
     }
@@ -470,7 +662,7 @@ mod tests {
     fn reads_this_machine() {
         let mut t = Telemetry::new();
         std::thread::sleep(std::time::Duration::from_millis(300));
-        let s = t.system();
+        let s = t.system(&[]);
         assert!(s.cpu_pct.is_some(), "per-core CPU counters");
         assert!(s.ram_used_mb.unwrap_or(0.0) > 100.0);
         let pid = std::process::id();
@@ -480,5 +672,20 @@ mod tests {
         assert!(p.cpu_pct.is_some() && p.ram_mb.is_some());
         assert!(cpu_name().is_some());
         eprintln!("{}\n{s:#?}\n{p:#?}", t.gpu_status());
+    }
+
+    /// Manual check: start a GPU load on one adapter, then
+    /// `SS_GPU_PID=<its pid> cargo test follows_the_games_gpu -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn follows_the_games_gpu() {
+        let pid: u32 = std::env::var("SS_GPU_PID").expect("SS_GPU_PID").parse().unwrap();
+        let mut t = Telemetry::new();
+        eprintln!("before: {:?}", t.gpu().map(|g| (&g.name, g.source)));
+        for _ in 0..5 {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let s = t.system(&[pid]);
+            eprintln!("{:?} {:?}: {:?}", s.gpu_name, s.gpu_source, s.gpu);
+        }
     }
 }

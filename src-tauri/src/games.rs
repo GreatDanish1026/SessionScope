@@ -769,6 +769,7 @@ mod tests {
                 cpu_temp_c: Some(50.0 + t as f64 / 100.0),
                 ram_used_mb: Some(16000.0),
                 gpu: GpuReading { pct: Some(gpu), temp_c: Some(temp), ..Default::default() },
+                ..Default::default()
             },
             process: ProcessReading { cpu_pct: Some(10.0), ram_mb: Some(3000.0 + t as f64) },
         };

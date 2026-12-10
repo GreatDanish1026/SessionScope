@@ -308,7 +308,9 @@ function Compare({ detail, compare, onPick }) {
         ...(a.maxCpuTempC != null || b.maxCpuTempC != null
           ? [["Max CPU temperature", a.maxCpuTempC, b.maxCpuTempC, false, " °C"]]
           : []),
-        ["GPU power", a.avgGpuPowerW, b.avgGpuPowerW, false, " W"],
+        ...(a.avgGpuPowerW != null || b.avgGpuPowerW != null
+          ? [["GPU power", a.avgGpuPowerW, b.avgGpuPowerW, false, " W"]]
+          : []),
       ]
     : [];
   return (
@@ -607,8 +609,9 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
       <section className="card grid grid-cols-2 gap-x-8 gap-y-2 px-6 py-5 text-sm lg:grid-cols-4">
         {[
           ["GPU load", s.avgGpuPct, "%"],
-          ["GPU clock", s.avgGpuClockMhz, " MHz"],
-          ["GPU power", s.avgGpuPowerW, " W"],
+          // Absent when the GPU was read through Windows (AMD, Intel).
+          ...(s.avgGpuClockMhz != null ? [["GPU clock", s.avgGpuClockMhz, " MHz"]] : []),
+          ...(s.avgGpuPowerW != null ? [["GPU power", s.avgGpuPowerW, " W"]] : []),
           ["Max GPU temp", s.maxGpuTempC, " °C"],
           ["CPU load", s.avgCpuPct, "%"],
           ["Busiest core", s.avgCpuMaxCorePct, "%"],

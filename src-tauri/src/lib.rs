@@ -5,6 +5,7 @@ mod capture;
 mod db;
 mod export;
 mod framestats;
+mod gpu;
 mod games;
 mod library;
 mod matcher;
@@ -411,6 +412,11 @@ fn exe_dir() -> CmdResult<PathBuf> {
 }
 
 #[tauri::command]
+async fn get_gpu_sources() -> Vec<telemetry::GpuSource> {
+    tauri::async_runtime::spawn_blocking(telemetry::describe_gpus).await.unwrap_or_default()
+}
+
+#[tauri::command]
 fn get_cpu_temp_status() -> CpuTempStatus {
     use sensors::{Cpu, HelperStatus};
     let installed = sensors::installed_version();
@@ -735,6 +741,7 @@ pub fn run() {
             test_notification,
             take_pending_open,
             get_cpu_temp_status,
+            get_gpu_sources,
             setup_cpu_temp,
             remove_cpu_temp,
             export_session,

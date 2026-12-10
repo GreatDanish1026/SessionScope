@@ -197,10 +197,12 @@ function FullLayout({ data, s }) {
                 {num(gpu.tempC)}
                 <Unit>°C</Unit>
               </span>
-              <span className="tabular w-12 text-right font-semibold">
-                {num(gpu.powerW)}
-                <Unit>W</Unit>
-              </span>
+              {gpu.powerW != null && (
+                <span className="tabular w-12 text-right font-semibold">
+                  {num(gpu.powerW)}
+                  <Unit>W</Unit>
+                </span>
+              )}
             </HardwareRow>
           )}
           {s.showCpu && (
