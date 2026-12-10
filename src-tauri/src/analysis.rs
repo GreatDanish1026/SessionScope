@@ -38,6 +38,8 @@ pub struct SessionInfo {
     pub present_runtime: Option<String>,
     pub gpu_name: Option<String>,
     pub gpu_driver: Option<String>,
+    pub game_version: Option<String>,
+    pub game_build: Option<String>,
     pub cpu_name: Option<String>,
     pub capture_status: Option<String>,
     pub avg_cpu_busy_ms: Option<f64>,
@@ -224,7 +226,8 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
                     s.avg_cpu_busy_ms, s.avg_gpu_time_ms, s.avg_cpu_pct, s.avg_cpu_max_core_pct, s.avg_process_cpu_pct,
                     s.avg_gpu_pct, s.avg_gpu_clock_mhz, s.max_gpu_temp_c, s.avg_gpu_power_w,
                     s.max_vram_mb, s.max_ram_mb, s.max_process_ram_mb, s.notes, s.tags, s.loading_ms,
-                    COALESCE(s.timeline_pruned, 0), s.avg_cpu_temp_c, s.max_cpu_temp_c, s.avg_gpu_busy_ms
+                    COALESCE(s.timeline_pruned, 0), s.avg_cpu_temp_c, s.max_cpu_temp_c, s.avg_gpu_busy_ms,
+                    s.game_version, s.game_build
              FROM sessions s JOIN games g ON g.id = s.game_id WHERE s.id = ?1",
             [session_id],
             |r| {
@@ -273,6 +276,8 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
                     avg_cpu_temp_c: r.get(41)?,
                     max_cpu_temp_c: r.get(42)?,
                     avg_gpu_busy_ms: r.get(43)?,
+                    game_version: r.get(44)?,
+                    game_build: r.get(45)?,
                 })
             },
         )

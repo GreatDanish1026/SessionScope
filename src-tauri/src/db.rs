@@ -162,6 +162,11 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE samples ADD COLUMN gpu_busy_ms REAL;
     ALTER TABLE sessions ADD COLUMN avg_gpu_busy_ms REAL;
     "#,
+    // 11: the game's own version (exe version resource, Steam build id)
+    r#"
+    ALTER TABLE sessions ADD COLUMN game_version TEXT;
+    ALTER TABLE sessions ADD COLUMN game_build TEXT;
+    "#,
 ];
 
 const LOADING_MIGRATION: i64 = 7;

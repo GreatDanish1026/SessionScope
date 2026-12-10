@@ -22,6 +22,7 @@ mod shell;
 mod system;
 mod telemetry;
 mod tracker;
+mod version;
 
 use std::path::PathBuf;
 use std::sync::Mutex;

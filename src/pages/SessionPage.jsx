@@ -499,6 +499,11 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
             <StoreBadge store={s.store} />
             <span>{longDate(s.startedAt)}</span>
             <span>· {formatDuration(durationMs)}</span>
+            {(s.gameVersion || s.gameBuild) && (
+              <span title="Game version (exe) and Steam build when the session started">
+                · {[s.gameVersion && `v${s.gameVersion}`, s.gameBuild && `build ${s.gameBuild}`].filter(Boolean).join(" · ")}
+              </span>
+            )}
             {s.state === "interrupted" && <span>· interrupted</span>}
             {s.state === "active" && <span style={{ color: "var(--color-good)" }}>· running</span>}
           </div>

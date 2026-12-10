@@ -643,6 +643,7 @@ impl Worker {
                     Ok(session_id) => {
                         sessions.insert(game_id, session_id);
                         games::set_session_hardware(conn, session_id, hw.gpu.as_deref(), hw.driver.as_deref(), hw.cpu.as_deref());
+                        games::set_session_version(conn, session_id, game_id, path_of(pid).as_deref());
                         games::remember_executable(conn, game_id, &exe, path_of(pid).as_deref());
                         self.log.line(format!(
                             "Game started: {} ({exe}, pid {pid}) session {session_id}",
@@ -655,6 +656,7 @@ impl Worker {
             Event::PrimaryChanged { game_id, pid, exe } => {
                 if let Some(session_id) = sessions.get(&game_id) {
                     games::update_session_process(conn, *session_id, &exe, pid);
+                    games::set_session_version(conn, *session_id, game_id, path_of(pid).as_deref());
                     games::remember_executable(conn, game_id, &exe, path_of(pid).as_deref());
                     self.log.line(format!("  {} now runs as {exe} (pid {pid})", name(game_id)));
                 }

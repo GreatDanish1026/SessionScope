@@ -206,7 +206,7 @@ Ordered by priority. **1.1 candidates** are marked.
 
 ### Analysis
 - **1.1** — Before/after comparison: tag sessions with a setting or mod change (e.g. "DLSS 310 swap", "RenoDX on") and compare tag groups (averages, lows, stutters/h, verdict mix).
-- **1.1** — Record the NVIDIA driver version and the game's exe version / build per session, so performance changes can be explained.
+- **Done** (2026-12-10): Game version per session (version.rs, migration 11: `sessions.game_version`, `game_build`). The exe's version resource (ProductVersion, else FileVersion, else the fixed numbers), leaving out engine versions (Unreal "++UE4+Release", Unity "6000.3.19f1" / year-like first numbers) and defaults (0.0.0.0, 1.0.0.0); for Steam games also `buildid` from appmanifest_<appid>.acf, which changes with every update even when the exe version does not. Read at session start and again when the game's process changes (launcher -> game; a later process without one keeps the earlier value). Shown in the session header ("v1.3.0.0 · build 25654554") and exported (game_version, steam_build). The driver version was already stored. *Checked*: on the installed games played so far, GTA IV 1.0.0.69 / build 14009960, Resonance 1.3.0.0 / 25654554, RE4 1.0.0RELEASE_DEV.0 / 10112090, Stage Tour (Unity) build only; migration on a copy of the real database; 4 new tests.
 - Settings snapshot where PresentMon exposes it: frame generation in use (FrameType), upscaler if detectable.
 - Per-game trends over time: 1% low and stutters/h by date, not only by session.
 

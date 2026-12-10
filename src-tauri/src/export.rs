@@ -29,7 +29,7 @@ const SESSION_COLUMNS: &str = "
     datetime(s.started_at / 1000, 'unixepoch', 'localtime') AS started,
     datetime(s.ended_at / 1000, 'unixepoch', 'localtime') AS ended,
     ROUND((COALESCE(s.ended_at, s.started_at) - s.started_at) / 1000.0, 1) AS duration_s,
-    s.state, s.exe_name,
+    s.state, s.exe_name, s.game_version, s.game_build AS steam_build,
     ROUND(s.avg_fps, 2) AS avg_fps, ROUND(s.low_1pct_fps, 2) AS low_1pct_fps,
     ROUND(s.low_01pct_fps, 2) AS low_01pct_fps, ROUND(s.p99_frame_ms, 2) AS p99_frame_ms,
     s.stutter_count, ROUND(COALESCE(s.loading_ms, 0) / 1000.0, 1) AS loading_s,

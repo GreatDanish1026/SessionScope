@@ -487,6 +487,28 @@ pub fn set_session_hardware(conn: &Connection, session_id: i64, gpu: Option<&str
     );
 }
 
+/// Records the game's version on a session: the exe's version resource and,
+/// for Steam games, the build id from the app manifest. Called at the start
+/// and when the game's process changes (a launcher hands over to the game).
+pub fn set_session_version(conn: &Connection, session_id: i64, game_id: i64, exe_path: Option<&str>) {
+    let exe_version = exe_path.and_then(|p| crate::version::exe_version(Path::new(p)));
+    let build = conn
+        .query_row(
+            "SELECT store, store_id, install_dir FROM games WHERE id = ?1",
+            [game_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)),
+        )
+        .ok()
+        .and_then(|(store, id, dir)| match (store.as_str(), id, dir) {
+            ("steam", Some(id), Some(dir)) => crate::version::steam_build(Path::new(&dir), &id),
+            _ => None,
+        });
+    let _ = conn.execute(
+        "UPDATE sessions SET game_version = COALESCE(?2, game_version), game_build = COALESCE(?3, game_build) WHERE id = ?1",
+        params![session_id, exe_version, build],
+    );
+}
+
 pub fn set_capture_status(conn: &Connection, session_id: i64, status: &str) {
     let _ = conn.execute(
         "UPDATE sessions SET capture_status = ?2 WHERE id = ?1",
@@ -767,6 +789,30 @@ mod tests {
             install_dir: PathBuf::from(format!(r"C:\Games\{id}")),
             exe_hints: vec![exe.into()],
             ignored_by_default: false,
+        }
+    }
+
+    #[test]
+    fn sessions_record_the_games_version_and_steam_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = db::open(&dir.path().join("t.db")).unwrap();
+        let steamapps = dir.path().join("steamapps");
+        let install = steamapps.join("common").join("Game 7");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::write(steamapps.join("appmanifest_7.acf"), "\"AppState\"\n{\n\t\"buildid\"\t\t\"555\"\n}").unwrap();
+        let mut g = game("7", "notepad.exe");
+        g.install_dir = install;
+        let index = sync_library(&mut conn, &scan(vec![g])).unwrap();
+        let game_id = index[0].game_id;
+        let session = start_session(&conn, game_id, 1_000, "notepad.exe", 1).unwrap();
+        let notepad = r"C:\Windows\System32\notepad.exe";
+        set_session_version(&conn, session, game_id, Some(notepad));
+        // A later process without a version resource keeps what was found.
+        set_session_version(&conn, session, game_id, Some(r"C:\nowhere\missing.exe"));
+        let info = crate::analysis::session_detail(&conn, session).unwrap().session;
+        assert_eq!(info.game_build.as_deref(), Some("555"));
+        if std::path::Path::new(notepad).exists() {
+            assert!(info.game_version.is_some_and(|v| v.starts_with("10.")));
         }
     }
 

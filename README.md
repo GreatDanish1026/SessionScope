@@ -57,6 +57,7 @@ Uninstall from Windows Settings → Apps. The uninstaller asks whether to delete
 - One timeline: FPS, frame time with every stutter marked, GPU and CPU load, GPU and CPU temperature and memory. Hover any chart and all of them show the same second; drag to zoom, double-click to reset.
 - The frame-time distribution and the worst stutters with their time in the session.
 - Compare with another session of the same game, and add notes and tags (e.g. "DLSS Quality", "new driver").
+- Each session records the game's version (and Steam build) next to the GPU driver version, so a change can be traced to a game or driver update.
 - Loading screens and menus are detected and left out of the lows, stutters and average.
 - Export one session or all of them as CSV (per second) or JSON (per second plus the frame-time histogram).
 - A Windows notification after each session of a minute or more sums it up (average, 1% low, stutters); click it to open the session.
