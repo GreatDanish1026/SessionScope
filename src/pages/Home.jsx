@@ -17,6 +17,7 @@ import {
 import { getCpuTempStatus } from "../services/app";
 
 import EmptyState from "../components/EmptyState";
+import TrackPrompt from "../components/TrackPrompt";
 import Sparkline from "../components/Sparkline";
 import StoreBadge from "../components/StoreBadge";
 import { formatClock, formatDuration, formatTime, formatWhen } from "../lib/format";
@@ -412,6 +413,8 @@ export default function Home({ live, games, sessions, status, settings, overlay,
         <h1 className="text-2xl font-semibold tracking-tight">Home</h1>
         <p className="mt-1 text-sm text-[var(--color-ink-2)]">Every game you play is detected and logged automatically.</p>
       </header>
+
+      <TrackPrompt />
 
       <section className="flex flex-col gap-3">
         {live.length ? live.map((s) => <NowPlayingCard key={s.gameId} session={s} now={now} overlay={overlay} />) : <EmptyNowPlaying />}

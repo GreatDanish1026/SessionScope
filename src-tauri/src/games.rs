@@ -1,7 +1,7 @@
 //! Games, executables, sessions and settings in the database.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -61,6 +61,101 @@ pub struct IndexEntry {
     pub install_dir: String,
     pub ignored: bool,
     pub exe_names: Vec<String>,
+    /// Games added by hand: the exact exe (normalized path) they run as.
+    /// Matched by that file only, never by their folder.
+    pub exact_exe: Option<String>,
+}
+
+pub const MANUAL_STORE: &str = "manual";
+
+/// Exe paths the user said are not games ("Track this as a game?" -> No).
+pub const NOT_GAMES: &str = "not_games";
+
+/// A name for a game picked by its exe: the folder it is in, skipping
+/// generic build folders (bin, Win64, ...); else the exe name.
+pub fn guess_game_name(exe: &Path) -> String {
+    const GENERIC: &[&str] = &[
+        "bin", "bin64", "bin32", "binaries", "win64", "win32", "x64", "x86", "64", "32", "game", "release", "retail",
+        "shipping", "build", "builds", "exe", "program", "app",
+    ];
+    let mut dir = exe.parent();
+    while let Some(d) = dir {
+        let Some(name) = d.file_name().map(|n| n.to_string_lossy().to_string()) else { break };
+        if !GENERIC.contains(&name.to_lowercase().as_str()) {
+            return name;
+        }
+        dir = d.parent();
+    }
+    exe.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Game".into())
+}
+
+/// Adds (or brings back) a game that runs as this exe; returns its id.
+pub fn add_manual_game(conn: &Connection, exe: &Path, name: &str) -> Result<i64, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Give the game a name".into());
+    }
+    if !exe.is_file() {
+        return Err(format!("{} does not exist", exe.display()));
+    }
+    let exe_name = exe.file_name().map(|n| n.to_string_lossy().to_string()).ok_or("Not a file")?;
+    if !exe_name.to_lowercase().ends_with(".exe") {
+        return Err("Pick the game's .exe file".into());
+    }
+    let dir = exe.parent().map(|d| d.to_string_lossy().trim_end_matches(['\\', '/']).to_string());
+    let key = crate::library::normalize_dir(exe);
+    let now = now_ms();
+    let id: i64 = conn
+        .query_row(
+            "INSERT INTO games (name, store, store_id, install_dir, created_at, installed, last_seen_at, ignored)
+             VALUES (?1, ?2, ?3, ?4, ?5, 1, ?5, 0)
+             ON CONFLICT(store, store_id) DO UPDATE SET
+                 name = excluded.name, install_dir = excluded.install_dir, installed = 1, ignored = 0,
+                 last_seen_at = excluded.last_seen_at
+             RETURNING id",
+            params![name, MANUAL_STORE, key, dir, now],
+            |r| r.get(0),
+        )
+        .map_err(sql_err("Could not add the game"))?;
+    remember_executable(conn, id, &exe_name, Some(&exe.to_string_lossy()));
+    // Asked "not a game" before: the user changed their mind.
+    let mut not_games: Vec<String> = get_setting(conn, NOT_GAMES).unwrap_or_default();
+    if not_games.contains(&key) {
+        not_games.retain(|k| k != &key);
+        set_setting(conn, NOT_GAMES, &not_games)?;
+    }
+    Ok(id)
+}
+
+/// Remembers that this exe is not a game, so it is never offered again.
+pub fn mark_not_a_game(conn: &Connection, exe: &Path) -> Result<(), String> {
+    let key = crate::library::normalize_dir(exe);
+    let mut not_games: Vec<String> = get_setting(conn, NOT_GAMES).unwrap_or_default();
+    if !not_games.contains(&key) {
+        not_games.push(key);
+        set_setting(conn, NOT_GAMES, &not_games)?;
+    }
+    Ok(())
+}
+
+pub fn is_marked_not_a_game(conn: &Connection, exe: &Path) -> bool {
+    let key = crate::library::normalize_dir(exe);
+    get_setting::<Vec<String>>(conn, NOT_GAMES).unwrap_or_default().contains(&key)
+}
+
+/// Renames a game added by hand (store games keep their store's name).
+pub fn rename_manual_game(conn: &Connection, game_id: i64, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Give the game a name".into());
+    }
+    let n = conn
+        .execute("UPDATE games SET name = ?2 WHERE id = ?1 AND store = ?3", params![game_id, name, MANUAL_STORE])
+        .map_err(sql_err("Could not rename the game"))?;
+    if n == 0 {
+        return Err("Only games you added can be renamed".into());
+    }
+    Ok(())
 }
 
 /// Writes a scan into the database and returns every installed game for the matcher.
@@ -80,6 +175,24 @@ pub fn sync_library(conn: &mut Connection, scan: &ScanResult) -> Result<Vec<Inde
         }
     }
     // Games no longer found keep their history but stop being matched.
+    // Games added by hand are not in any store: they stay while their exe exists.
+    let manual: Vec<(i64, String)> = {
+        let mut stmt = tx
+            .prepare("SELECT id, store_id FROM games WHERE store = 'manual'")
+            .map_err(sql_err("Could not list games"))?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(sql_err("Could not list games"))?
+            .flatten()
+            .collect();
+        rows
+    };
+    for (id, exe) in manual {
+        let present = Path::new(&exe).is_file();
+        tx.execute("UPDATE games SET installed = ?2 WHERE id = ?1", params![id, present as i64])
+            .map_err(sql_err("Could not update game"))?;
+        seen.insert(id);
+    }
     let all_ids: Vec<i64> = {
         let mut stmt = tx
             .prepare("SELECT id FROM games WHERE installed = 1")
@@ -127,7 +240,8 @@ pub fn load_index(conn: &Connection) -> Result<Vec<IndexEntry>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT g.id, g.name, g.install_dir, g.ignored,
-                    (SELECT group_concat(exe_name, '|') FROM game_executables e WHERE e.game_id = g.id)
+                    (SELECT group_concat(exe_name, '|') FROM game_executables e WHERE e.game_id = g.id),
+                    CASE WHEN g.store = 'manual' THEN g.store_id END
              FROM games g WHERE g.installed = 1 AND g.install_dir IS NOT NULL",
         )
         .map_err(sql_err("Could not load games"))?;
@@ -142,6 +256,7 @@ pub fn load_index(conn: &Connection) -> Result<Vec<IndexEntry>, String> {
                 exe_names: exes
                     .map(|s| s.split('|').map(str::to_string).collect())
                     .unwrap_or_default(),
+                exact_exe: r.get(5)?,
             })
         })
         .map_err(sql_err("Could not load games"))?;
@@ -668,6 +783,43 @@ mod tests {
         assert_eq!(index.len(), 1);
         assert_eq!(index[0].game_id, first_id);
         assert_eq!(index[0].exe_names, vec!["a.exe".to_string()]);
+    }
+
+    #[test]
+    fn games_added_by_hand_survive_scans_while_their_exe_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = db::open(&dir.path().join("t.db")).unwrap();
+        let exe = dir.path().join("Emulators").join("citron").join("citron.exe");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"MZ").unwrap();
+        assert!(add_manual_game(&conn, &dir.path().join("missing.exe"), "X").is_err());
+        assert!(add_manual_game(&conn, &exe, "  ").is_err());
+        mark_not_a_game(&conn, &exe).unwrap();
+        assert!(is_marked_not_a_game(&conn, &exe));
+        let id = add_manual_game(&conn, &exe, "Citron").unwrap();
+        assert!(!is_marked_not_a_game(&conn, &exe), "adding it takes back 'not a game'");
+
+        let index = sync_library(&mut conn, &scan(vec![game("1", "a.exe")])).unwrap();
+        let manual = index.iter().find(|g| g.game_id == id).expect("kept by the scan");
+        assert_eq!(manual.exact_exe.as_deref(), Some(crate::library::normalize_dir(&exe).as_str()));
+        assert!(index.iter().find(|g| g.name == "Game 1").unwrap().exact_exe.is_none());
+
+        rename_manual_game(&conn, id, "Citron (Switch)").unwrap();
+        let store_game = index.iter().find(|g| g.name == "Game 1").unwrap().game_id;
+        assert!(rename_manual_game(&conn, store_game, "Nope").is_err());
+        // Same exe again: same game, not a duplicate.
+        assert_eq!(add_manual_game(&conn, &exe, "Citron").unwrap(), id);
+
+        std::fs::remove_file(&exe).unwrap();
+        let index = sync_library(&mut conn, &scan(vec![game("1", "a.exe")])).unwrap();
+        assert!(index.iter().all(|g| g.game_id != id), "exe gone: no longer matched");
+    }
+
+    #[test]
+    fn guesses_names_from_folders() {
+        assert_eq!(guess_game_name(Path::new(r"D:\Games\Hades\x64\Hades.exe")), "Hades");
+        assert_eq!(guess_game_name(Path::new(r"D:\Odd\My Game\Binaries\Win64\MyGame-Win64-Shipping.exe")), "My Game");
+        assert_eq!(guess_game_name(Path::new(r"D:\Emulators\citron\citron.exe")), "citron");
     }
 
     #[test]

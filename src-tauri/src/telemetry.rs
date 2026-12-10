@@ -170,6 +170,19 @@ impl Telemetry {
         }
     }
 
+    /// 3D-engine use of one process this second, for an app that is not a
+    /// known game. Only while no game is logged (`system` samples then).
+    pub fn process_gpu_3d(&mut self, pid: u32) -> Option<f64> {
+        if !self.windows.has_counters() {
+            return None;
+        }
+        let usage = self.windows.sample(&[]);
+        if usage.load_pct.is_empty() {
+            return None; // first sample after a pause
+        }
+        Some(usage.pid_3d_pct.get(&pid).copied().unwrap_or(0.0))
+    }
+
     /// System-wide readings. `game_pids` are the running games' processes:
     /// the GPU they draw on is the one read.
     pub fn system(&mut self, game_pids: &[u32]) -> SystemReading {

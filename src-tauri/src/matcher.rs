@@ -6,6 +6,9 @@
 //!    folder wins (a game installed inside another game's folder still matches).
 //! 3. No path (the process is protected or elevated): an exe name that
 //!    belongs to exactly one known game.
+//!
+//! Games added by hand match their exact exe path first, and never by folder
+//! (an emulator's folder holds tools that are not the game).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -53,6 +56,8 @@ pub fn is_helper(exe: &str) -> bool {
 
 #[derive(Default)]
 pub struct Matcher {
+    /// normalized exe path -> (game id, ignored), for games added by hand.
+    exact: HashMap<String, (i64, bool)>,
     /// (normalized folder + '\\', game id, ignored), longest first.
     folders: Vec<(String, i64, bool)>,
     /// exe name (lower) -> game id, only for names unique to one game.
@@ -62,8 +67,13 @@ pub struct Matcher {
 
 impl Matcher {
     pub fn new(index: &[IndexEntry]) -> Self {
+        let exact = index
+            .iter()
+            .filter_map(|g| Some((g.exact_exe.clone()?, (g.game_id, g.ignored))))
+            .collect();
         let mut folders: Vec<(String, i64, bool)> = index
             .iter()
+            .filter(|g| g.exact_exe.is_none())
             .map(|g| {
                 (
                     format!("{}\\", normalize_dir(Path::new(&g.install_dir))),
@@ -88,6 +98,7 @@ impl Matcher {
             .collect();
 
         Matcher {
+            exact,
             folders,
             unique_exes,
             names: index.iter().map(|g| (g.game_id, g.name.clone())).collect(),
@@ -103,19 +114,29 @@ impl Matcher {
         if is_helper(exe) {
             return None;
         }
-        let hit = match path {
-            Some(path) => {
-                let full = normalize_dir(path);
-                self.folders
-                    .iter()
-                    .find(|(dir, _, _)| full.starts_with(dir.as_str()))
-                    .map(|(_, id, ignored)| (*id, *ignored))
-            }
-            None => self.unique_exes.get(&exe.to_lowercase()).copied(),
-        };
-        match hit {
+        match self.lookup(exe, path) {
             Some((id, false)) => Some(id),
             _ => None,
+        }
+    }
+
+    /// The process belongs to a game in the library, ignored ones included.
+    pub fn is_known(&self, exe: &str, path: Option<&Path>) -> bool {
+        self.lookup(exe, path).is_some()
+    }
+
+    fn lookup(&self, exe: &str, path: Option<&Path>) -> Option<(i64, bool)> {
+        match path {
+            Some(path) => {
+                let full = normalize_dir(path);
+                self.exact.get(&full).copied().or_else(|| {
+                    self.folders
+                        .iter()
+                        .find(|(dir, _, _)| full.starts_with(dir.as_str()))
+                        .map(|(_, id, ignored)| (*id, *ignored))
+                })
+            }
+            None => self.unique_exes.get(&exe.to_lowercase()).copied(),
         }
     }
 }
@@ -131,6 +152,7 @@ mod tests {
             install_dir: dir.into(),
             ignored,
             exe_names: exes.iter().map(|s| s.to_string()).collect(),
+            exact_exe: None,
         }
     }
 
@@ -168,6 +190,22 @@ mod tests {
         assert_eq!(m.match_process("CrashReportClient.exe", Some(crash)), None);
         assert_eq!(m.match_process("ignored.exe", Some(Path::new(r"C:\Games\Ignored\ignored.exe"))), None);
         assert_eq!(m.match_process("notepad.exe", Some(Path::new(r"C:\Windows\notepad.exe"))), None);
+    }
+
+    #[test]
+    fn games_added_by_hand_match_their_exe_only() {
+        let mut manual = entry(9, r"D:\Emulators\citron", &["citron.exe"], false);
+        manual.exact_exe = Some(r"d:\emulators\citron\citron.exe".into());
+        let m = Matcher::new(&[manual, entry(1, r"E:\Games\Far Cry 4", &[], false)]);
+        assert_eq!(m.match_process("citron.exe", Some(Path::new(r"D:\Emulators\citron\citron.exe"))), Some(9));
+        // Other tools in the emulator's folder are not the game.
+        assert_eq!(m.match_process("citron-cmd.exe", Some(Path::new(r"D:\Emulators\citron\citron-cmd.exe"))), None);
+        // An exact exe inside a store game's folder wins over that folder.
+        let mut inside = entry(7, r"E:\Games\Far Cry 4\Tools", &[], false);
+        inside.exact_exe = Some(r"e:\games\far cry 4\tools\editor.exe".into());
+        let m = Matcher::new(&[inside, entry(1, r"E:\Games\Far Cry 4", &[], false)]);
+        assert_eq!(m.match_process("editor.exe", Some(Path::new(r"E:\Games\Far Cry 4\Tools\editor.exe"))), Some(7));
+        assert_eq!(m.match_process("other.exe", Some(Path::new(r"E:\Games\Far Cry 4\Tools\other.exe"))), Some(1));
     }
 
     #[test]

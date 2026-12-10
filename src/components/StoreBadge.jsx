@@ -7,6 +7,7 @@ export const STORES = {
   ubisoft: { label: "Ubisoft", color: "var(--color-series-3)" },
   xbox: { label: "Xbox", color: "var(--color-series-6)" },
   folder: { label: "Folder", color: "var(--color-ink-3)" },
+  manual: { label: "Added", color: "var(--color-ink-2)" },
 };
 
 export function storeInfo(store) {

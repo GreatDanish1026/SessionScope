@@ -1,6 +1,7 @@
 mod analysis;
 mod applog;
 mod art;
+mod candidates;
 mod capture;
 mod db;
 mod export;
@@ -104,6 +105,63 @@ fn list_games(state: tauri::State<'_, AppState>) -> CmdResult<Vec<games::GameRow
 #[tauri::command]
 fn recent_sessions(state: tauri::State<'_, AppState>, limit: Option<i64>) -> CmdResult<Vec<games::SessionRow>> {
     with_db(&state, |conn| games::recent_sessions(conn, limit.unwrap_or(20).clamp(1, 500)))
+}
+
+#[tauri::command]
+fn guess_game_name(path: String) -> String {
+    games::guess_game_name(std::path::Path::new(&path))
+}
+
+/// Adds a game by its exe (emulators, games no store knows). Returns its id.
+#[tauri::command]
+fn add_game(state: tauri::State<'_, AppState>, monitor: tauri::State<'_, Monitor>, path: String, name: String) -> CmdResult<i64> {
+    let id = with_db(&state, |conn| games::add_manual_game(conn, std::path::Path::new(&path), &name))?;
+    state.log.line(format!("Game added by hand: {} ({path})", name.trim()));
+    monitor.request_rescan();
+    Ok(id)
+}
+
+#[tauri::command]
+fn rename_game(state: tauri::State<'_, AppState>, monitor: tauri::State<'_, Monitor>, game_id: i64, name: String) -> CmdResult<()> {
+    with_db(&state, |conn| games::rename_manual_game(conn, game_id, &name))?;
+    monitor.request_rescan();
+    Ok(())
+}
+
+#[tauri::command]
+fn get_track_prompt(monitor: tauri::State<'_, Monitor>) -> Option<candidates::Candidate> {
+    monitor.track_prompt()
+}
+
+/// Answers "Track this as a game?": track (with a name), not a game (never
+/// asked again), or neither (`track` None: asked again next time it qualifies
+/// after a restart).
+#[tauri::command]
+fn answer_track_prompt(
+    state: tauri::State<'_, AppState>,
+    monitor: tauri::State<'_, Monitor>,
+    track: Option<bool>,
+    name: Option<String>,
+) -> CmdResult<Option<i64>> {
+    let Some(prompt) = monitor.track_prompt() else { return Ok(None) };
+    let path = std::path::PathBuf::from(&prompt.path);
+    let result = match track {
+        Some(true) => {
+            let name = name.unwrap_or(prompt.name.clone());
+            let id = with_db(&state, |conn| games::add_manual_game(conn, &path, &name))?;
+            state.log.line(format!("Tracking {} as a game: {}", prompt.exe, name.trim()));
+            monitor.request_rescan();
+            Some(id)
+        }
+        Some(false) => {
+            with_db(&state, |conn| games::mark_not_a_game(conn, &path))?;
+            state.log.line(format!("{} marked as not a game", prompt.exe));
+            None
+        }
+        None => None,
+    };
+    monitor.clear_track_prompt();
+    Ok(result)
 }
 
 #[tauri::command]
@@ -715,6 +773,11 @@ pub fn run() {
             rescan_library,
             list_games,
             recent_sessions,
+            guess_game_name,
+            add_game,
+            rename_game,
+            get_track_prompt,
+            answer_track_prompt,
             set_game_ignored,
             get_library_folders,
             set_library_folders,

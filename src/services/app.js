@@ -38,6 +38,11 @@ export const setNotifySessionEnd = (enabled) => invoke("set_notify_session_end",
 export const testNotification = () => invoke("test_notification");
 export const getCpuTempStatus = () => invoke("get_cpu_temp_status");
 export const getGpuSources = () => invoke("get_gpu_sources");
+export const guessGameName = (path) => invoke("guess_game_name", { path });
+export const addGame = (path, name) => invoke("add_game", { path, name });
+export const renameGame = (gameId, name) => invoke("rename_game", { gameId, name });
+export const getTrackPrompt = () => invoke("get_track_prompt");
+export const answerTrackPrompt = (track, name) => invoke("answer_track_prompt", { track, name });
 export const setupCpuTemp = () => invoke("setup_cpu_temp");
 export const removeCpuTemp = () => invoke("remove_cpu_temp");
 export const takePendingOpen = () => invoke("take_pending_open");

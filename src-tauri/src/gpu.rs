@@ -51,6 +51,22 @@ pub struct Usage {
     pub vram_mb: HashMap<u64, f64>,
     /// Adapter the given processes used most this second, if any.
     pub busiest_for_pids: Option<u64>,
+    /// 3D-engine use per process (summed over its 3D engines on every GPU).
+    pub pid_3d_pct: HashMap<u32, f64>,
+}
+
+/// 3D-engine use per process.
+fn per_process_3d(engines: &[(String, f64)]) -> HashMap<u32, f64> {
+    let mut out: HashMap<u32, f64> = HashMap::new();
+    for (instance, value) in engines {
+        if !instance.ends_with("_engtype_3D") {
+            continue;
+        }
+        if let Some((pid, _, _)) = parse_engine(instance) {
+            *out.entry(pid).or_default() += value;
+        }
+    }
+    out
 }
 
 /// Parses "luid_0x00000000_0x0000D1C4" out of a counter instance name.
@@ -144,7 +160,9 @@ impl WinGpu {
         let fresh = self.last_collect.is_some_and(|t| t.elapsed().as_secs_f64() < 3.0);
         counters.collect();
         self.last_collect = Some(std::time::Instant::now());
-        let (load, busiest) = summarize(&counters.engines(), pids);
+        let engines = counters.engines();
+        let (load, busiest) = summarize(&engines, pids);
+        let pid_3d_pct = if fresh { per_process_3d(&engines) } else { HashMap::new() };
         let integrated: Vec<u64> = self.adapters.iter().filter(|a| a.is_integrated()).map(|a| a.luid).collect();
         let shared = counters.shared_memory();
         let vram_mb = counters
@@ -156,7 +174,7 @@ impl WinGpu {
                 *m.entry(luid).or_default() += mb;
                 m
             });
-        Usage { load_pct: if fresh { load } else { HashMap::new() }, vram_mb, busiest_for_pids: busiest }
+        Usage { load_pct: if fresh { load } else { HashMap::new() }, vram_mb, busiest_for_pids: busiest, pid_3d_pct }
     }
 
     pub fn perf(&self, luid: u64) -> Perf {
@@ -507,6 +525,10 @@ mod tests {
         assert_eq!(busiest, Some(0xA)); // pid 10: 90 on A vs 2 on B
         let (_, none) = summarize(&engines, &[99]);
         assert_eq!(none, None);
+        let per_pid = per_process_3d(&engines);
+        assert_eq!(per_pid[&10], 40.0); // Copy engine left out
+        assert_eq!(per_pid[&30], 90.0);
+        assert_eq!(per_pid.get(&20), Some(&30.0));
     }
 
     #[test]

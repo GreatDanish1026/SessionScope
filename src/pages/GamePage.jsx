@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Award, Clock, Gauge, History, Play, TrendingDown, Zap } from "lucide-react";
+import { ArrowLeft, Award, Clock, Gauge, History, Pencil, Play, TrendingDown, Zap } from "lucide-react";
 
 import ConfirmDialog, { DeleteButton } from "../components/ConfirmDialog";
 import EmptyState from "../components/EmptyState";
+import GameNameDialog from "../components/GameNameDialog";
 
 import GameCover, { artUrl } from "../components/GameCover";
 import PlaytimeBars from "../components/PlaytimeBars";
 import StoreBadge from "../components/StoreBadge";
 import TrendChart from "../components/TrendChart";
 import { formatDuration, formatWhen } from "../lib/format";
-import { deleteGameHistory, getGameDetail, onEvent } from "../services/app";
+import { deleteGameHistory, getGameDetail, onEvent, renameGame } from "../services/app";
 
 const num = (v, d = 0) =>
   v == null ? "—" : v.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -161,6 +162,7 @@ export default function GamePage({ gameId, live, onBack, onOpenSession }) {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState(null);
   const [confirming, setConfirming] = useState(false);
+  const [renaming, setRenaming] = useState(false);
 
   useEffect(() => {
     const load = () => getGameDetail(gameId).then(setDetail, (e) => setError(String(e)));
@@ -198,7 +200,18 @@ export default function GamePage({ gameId, live, onBack, onOpenSession }) {
           >
             <ArrowLeft size={14} /> Games
           </button>
-          <h1 className="text-3xl font-semibold tracking-tight">{game.name}</h1>
+          <h1 className="flex items-center gap-2 text-3xl font-semibold tracking-tight">
+            {game.name}
+            {game.store === "manual" && (
+              <button
+                onClick={() => setRenaming(true)}
+                title="Rename"
+                className="rounded-md p-1.5 text-[var(--color-ink-3)] hover:bg-[var(--color-raised)] hover:text-[var(--color-ink)]"
+              >
+                <Pencil size={15} />
+              </button>
+            )}
+          </h1>
           <div className="mt-2 flex flex-wrap items-center gap-3 text-sm text-[var(--color-ink-2)]">
             <StoreBadge store={game.store} />
             {playing && (
@@ -216,6 +229,17 @@ export default function GamePage({ gameId, live, onBack, onOpenSession }) {
           <DeleteButton label="Delete play history" onClick={() => setConfirming(true)} />
         )}
       </div>
+      {renaming && (
+        <GameNameDialog
+          title="Rename game"
+          initialName={game.name}
+          onConfirm={async (name) => {
+            await renameGame(game.id, name);
+            setDetail((d) => ({ ...d, game: { ...d.game, name } }));
+          }}
+          onClose={() => setRenaming(false)}
+        />
+      )}
       {confirming && (
         <ConfirmDialog
           title={`Delete all ${game.name} sessions?`}

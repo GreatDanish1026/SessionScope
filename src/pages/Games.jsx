@@ -1,13 +1,14 @@
 import { useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Eye, EyeOff, FolderPlus, Gamepad2, LayoutGrid, List, RefreshCw, Search, SearchX, X } from "lucide-react";
+import { Eye, EyeOff, FolderPlus, Gamepad2, LayoutGrid, List, Plus, RefreshCw, Search, SearchX, X } from "lucide-react";
 
 import EmptyState, { EmptyAction } from "../components/EmptyState";
+import GameNameDialog from "../components/GameNameDialog";
 
 import GameCover from "../components/GameCover";
 import StoreBadge, { STORES } from "../components/StoreBadge";
 import { formatDuration, formatWhen } from "../lib/format";
-import { rescanLibrary, setGameIgnored, setLibraryFolders } from "../services/app";
+import { addGame, guessGameName, rescanLibrary, setGameIgnored, setLibraryFolders } from "../services/app";
 
 function FilterChip({ active, color, label, count, onClick }) {
   return (
@@ -126,6 +127,22 @@ export default function Games({ games, folders, scanInfo, onChanged, onOpen, liv
   const [showIgnored, setShowIgnored] = useState(false);
   const [error, setError] = useState(null);
   const [scanning, setScanning] = useState(false);
+  // Adding a game by its exe: { path, name } while the name dialog is open.
+  const [adding, setAdding] = useState(null);
+
+  async function pickGameExe() {
+    try {
+      const path = await open({
+        title: "Pick the game's .exe",
+        multiple: false,
+        directory: false,
+        filters: [{ name: "Programs", extensions: ["exe"] }],
+      });
+      if (typeof path === "string") setAdding({ path, name: await guessGameName(path) });
+    } catch (e) {
+      setError(String(e));
+    }
+  }
 
   // Counts follow the ignored toggle so the chips match the list.
   const listed = games.filter((g) => showIgnored || !g.ignored);
@@ -201,13 +218,35 @@ export default function Games({ games, folders, scanInfo, onChanged, onOpen, liv
               : "Scanning your stores…"}
           </p>
         </div>
-        <button
-          onClick={rescan}
-          className="flex items-center gap-2 rounded-lg bg-[var(--color-raised)] px-3 py-2 text-sm hover:bg-[var(--color-axis)]"
-        >
-          <RefreshCw size={16} className={scanning ? "animate-spin" : ""} color="var(--color-accent)" /> Rescan
-        </button>
+        <div className="flex gap-2">
+          <button
+            onClick={pickGameExe}
+            title="Track a game no store knows (an emulator, a game from a folder) by its .exe"
+            className="flex items-center gap-2 rounded-lg bg-[var(--color-raised)] px-3 py-2 text-sm hover:bg-[var(--color-axis)]"
+          >
+            <Plus size={16} color="var(--color-accent)" /> Add a game
+          </button>
+          <button
+            onClick={rescan}
+            className="flex items-center gap-2 rounded-lg bg-[var(--color-raised)] px-3 py-2 text-sm hover:bg-[var(--color-axis)]"
+          >
+            <RefreshCw size={16} className={scanning ? "animate-spin" : ""} color="var(--color-accent)" /> Rescan
+          </button>
+        </div>
       </header>
+      {adding && (
+        <GameNameDialog
+          title="Add a game"
+          text={`Sessions are logged whenever ${adding.path} runs.`}
+          initialName={adding.name}
+          confirmLabel="Add game"
+          onConfirm={async (name) => {
+            await addGame(adding.path, name);
+            onChanged();
+          }}
+          onClose={() => setAdding(null)}
+        />
+      )}
 
       {error && (
         <div className="flex items-center justify-between rounded-lg bg-[var(--color-raised)] px-4 py-2 text-sm">

@@ -335,6 +335,16 @@ fn foreground_window() -> Option<(isize, u32)> {
     win::foreground()
 }
 
+/// The foreground window's process and whether the window covers its whole
+/// monitor (exclusive full screen or borderless).
+pub fn foreground_fullscreen() -> Option<(u32, bool)> {
+    let (hwnd, pid) = win::foreground()?;
+    let monitor = win::monitor_rect(hwnd)?;
+    let window = win::window_rect(hwnd)?;
+    let covers = window.0 <= monitor.0 && window.1 <= monitor.1 && window.2 >= monitor.2 && window.3 >= monitor.3;
+    Some((pid, covers))
+}
+
 #[cfg(windows)]
 mod win {
     use windows_sys::Win32::Foundation::{HWND, RECT};
@@ -387,6 +397,16 @@ mod win {
         }
     }
 
+    pub fn window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+        unsafe {
+            let mut r: RECT = std::mem::zeroed();
+            if windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd as HWND, &mut r) == 0 {
+                return None;
+            }
+            Some((r.left, r.top, r.right, r.bottom))
+        }
+    }
+
     /// Full monitor rectangle (physical px) of the monitor showing `hwnd`.
     pub fn monitor_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
         unsafe {
@@ -408,6 +428,9 @@ mod win {
         None
     }
     pub fn monitor_rect(_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+        None
+    }
+    pub fn window_rect(_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
         None
     }
 }

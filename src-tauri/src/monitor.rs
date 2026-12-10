@@ -14,6 +14,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use crate::applog::AppLog;
+use crate::candidates::{self, Candidate};
 use crate::capture::Capture;
 use crate::framestats::{SecondSample, SessionFrames};
 use crate::games;
@@ -84,6 +85,8 @@ struct Shared {
     scan: Option<ScanInfo>,
     /// The game the overlay follows (first logged game) and its frames.
     focus: Option<(i64, Arc<Mutex<SessionFrames>>)>,
+    /// An unknown full-screen app offered as a game, until answered.
+    prompt: Option<Candidate>,
 }
 
 pub struct Monitor {
@@ -143,6 +146,17 @@ impl Monitor {
 
     pub fn request_rescan(&self) {
         self.rescan.store(true, Ordering::SeqCst);
+    }
+
+    /// The app currently offered as a game ("Track this as a game?").
+    pub fn track_prompt(&self) -> Option<Candidate> {
+        self.shared.lock().ok().and_then(|s| s.prompt.clone())
+    }
+
+    pub fn clear_track_prompt(&self) {
+        if let Ok(mut s) = self.shared.lock() {
+            s.prompt = None;
+        }
     }
 
     /// Ends running sessions cleanly and waits for the thread (app exit).
@@ -253,6 +267,7 @@ impl Worker {
         self.log.line(format!("Telemetry: {}; CPU {}", telemetry.gpu_status(), hw.cpu.as_deref().unwrap_or("unknown")));
 
         let own_pid = std::process::id();
+        let mut detector = candidates::Detector::default();
         let mut matcher = Matcher::default();
         let mut tracker = Tracker::new(CONFIRM_MS, GRACE_MS);
         let mut cache: HashMap<u32, ProcInfo> = HashMap::new();
@@ -355,6 +370,10 @@ impl Worker {
                     }
                 }
                 self.drain(&conn, cap, sessions.get(&game.game_id).copied(), now);
+            }
+
+            if live.is_empty() {
+                self.look_for_games(&conn, &matcher, &cache, &mut telemetry, &mut detector, own_pid, now);
             }
 
             self.publish(&matcher, &tracker, &sessions, &captures, now, sessions_changed);
@@ -520,6 +539,47 @@ impl Worker {
             self.log.line(format!("Could not save hardware summary: {e}"));
         }
         summary
+    }
+
+    /// "Track this as a game?": watches the foreground app while no game is
+    /// logged and offers it once it qualifies (see candidates.rs).
+    #[allow(clippy::too_many_arguments)]
+    fn look_for_games(
+        &self,
+        conn: &Connection,
+        matcher: &Matcher,
+        cache: &HashMap<u32, ProcInfo>,
+        telemetry: &mut Telemetry,
+        detector: &mut candidates::Detector,
+        own_pid: u32,
+        now: i64,
+    ) {
+        let fg = crate::overlay::foreground_fullscreen()
+            .filter(|(pid, _)| *pid != own_pid)
+            .and_then(|(pid, fullscreen)| {
+                let info = cache.get(&pid)?;
+                let path = info.path.as_ref().map(PathBuf::from);
+                Some(candidates::Foreground { pid, exe: info.exe.clone(), path, fullscreen })
+            })
+            .filter(|f| !matcher.is_known(&f.exe, f.path.as_deref()));
+        // GPU counters are read only for an app that could qualify.
+        let gpu_3d = fg
+            .as_ref()
+            .filter(|f| f.fullscreen && f.path.as_deref().is_some_and(|p| candidates::eligible(&f.exe, p)))
+            .and_then(|f| telemetry.process_gpu_3d(f.pid));
+        let Some(candidate) = detector.tick(now, fg.as_ref(), gpu_3d) else { return };
+        if games::is_marked_not_a_game(conn, std::path::Path::new(&candidate.path)) {
+            return;
+        }
+        self.log.line(format!("Unknown full-screen app using the GPU: {} ({}) - asking whether it is a game", candidate.exe, candidate.path));
+        let title = format!("Track {} as a game?", candidate.name);
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.prompt = Some(candidate);
+        }
+        let _ = self.app.emit("track-prompt", ());
+        if let Err(e) = crate::notify::show(&self.app, &title, "It has been full screen for 30 seconds. Open SessionScope to choose.", None) {
+            self.log.line(format!("Track prompt notification failed: {e}"));
+        }
     }
 
     fn scan(&self, conn: &mut Connection) -> Option<Matcher> {
