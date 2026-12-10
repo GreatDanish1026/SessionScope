@@ -29,8 +29,11 @@ const TICK: Duration = Duration::from_secs(1);
 const RESCAN_EVERY: Duration = Duration::from_secs(10 * 60);
 const CONFIRM_MS: i64 = 10_000;
 const GRACE_MS: i64 = 10_000;
-/// A second is closed once no more of its frames can arrive.
-const SETTLE_MS: i64 = 1_500;
+/// A second is closed once no more of its frames can arrive. PresentMon hands
+/// frames over in batches that fall further behind when the CPU is saturated:
+/// at 1.5 s a CPU-limited 34-minute TLOU Part I session lost 745 frames
+/// (0.6%) as late. Costs only delay of the saved timeline.
+const SETTLE_MS: i64 = 3_000;
 /// Seconds of FPS kept for the live sparkline.
 const HISTORY: usize = 120;
 /// Wait before restarting a PresentMon that exited on its own.

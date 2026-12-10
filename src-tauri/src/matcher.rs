@@ -22,6 +22,7 @@ const HELPER_PATTERNS: &[&str] = &[
     "crashhandler",
     "crashpad",
     "crash_handler",
+    "crs-handler", // TLOU Part I's crash reporter, runs beside the game
     "bugsplat",
     "unins0",
     "uninstall",
@@ -188,6 +189,8 @@ mod tests {
         let m = matcher();
         let crash = Path::new(r"E:\SteamLibrary\steamapps\common\Far Cry 4\CrashReportClient.exe");
         assert_eq!(m.match_process("CrashReportClient.exe", Some(crash)), None);
+        let crs = Path::new(r"E:\SteamLibrary\steamapps\common\Far Cry 4\crs-handler.exe");
+        assert_eq!(m.match_process("crs-handler.exe", Some(crs)), None);
         assert_eq!(m.match_process("ignored.exe", Some(Path::new(r"C:\Games\Ignored\ignored.exe"))), None);
         assert_eq!(m.match_process("notepad.exe", Some(Path::new(r"C:\Windows\notepad.exe"))), None);
     }

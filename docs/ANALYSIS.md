@@ -196,7 +196,7 @@ Clean-install check (2026-12-09): fresh data folder -> welcome page (5 steps; wa
 Ordered by priority. **1.1 candidates** are marked.
 
 ### Still unchecked
-- **1.1** — GPU busy per frame and the GPU-busy verdict on a real 1.0.1 session (needs one game session, then a check of the numbers).
+- **Done** (2026-12-10): GPU busy per frame and the verdict on a real 1.0.1 session: TLOU Part I, 34 min (session 88). GPU busy 7.5 ms of a 13.6 ms frame (GPU load 52%), CPU busy = frame time, busiest thread 100%, total CPU 95% (game 86%) -> CPU-limited 98% of gameplay seconds; the last 6 min at ~39 fps (CPU busy 25 ms) set the 1% low (27 fps) more than stutters. Two fixes from it: `crs-handler.exe` (the game's crash reporter, alive beside it) was offered as the session's process when the game closed and got frame capture -> helper list; PresentMon delivered 745 frames (0.6%) more than 1.5 s after their second closed while the CPU was saturated (50-130 in shorter runs) -> seconds now close after 3 s. Session 88 keeps the old exe name.
 - RTSS OSD output inside RTSS's own on-screen display: verify, or drop the option (the overlay does not need RTSS).
 
 ### Tracking gaps
