@@ -16,6 +16,8 @@ use std::collections::{HashMap, VecDeque};
 use serde::Serialize;
 
 pub const BUCKET_MS: f64 = 0.1;
+/// Without frames for this long, seconds close by the clock.
+pub const QUIET_MS: i64 = 10_000;
 pub const BUCKETS: usize = 2500; // 0 .. 250 ms; slower frames go to the overflow total
 /// Frames kept for the live overlay's frame-time graph.
 pub const RECENT: usize = 600;
@@ -352,6 +354,9 @@ pub struct SessionFrames {
     /// late are left out (re-closing it would count it twice).
     closed_through: Option<i64>,
     late_frames: u64,
+    /// Newest frame time received (wall ms): seconds close behind it.
+    newest_at: Option<i64>,
+    timing: Timing,
     modes: HashMap<String, u64>,
     runtimes: HashMap<String, u64>,
     last_frame_wall_ms: Option<i64>,
@@ -361,6 +366,78 @@ pub struct SessionFrames {
     display_pacing: bool,
     /// (wall ms, pacing ms) of the newest frames, for the overlay.
     recent: VecDeque<(i64, f32)>,
+}
+
+/// Arrival delay of frames (wall time a row arrived minus the time it maps
+/// to), and where late frames fell. Diagnostics for the log.
+#[derive(Debug, Default)]
+struct Timing {
+    streams: u32,
+    /// Arrival delay in 250 ms steps, the last bucket 10 s and more.
+    lag: Vec<u64>,
+    lag_max_ms: i64,
+    lag_min_ms: Option<i64>,
+    late_seconds: Option<(i64, i64)>,
+    late_lag: Option<(i64, i64)>,
+    /// How many seconds before the newest closed one late frames belonged to.
+    late_behind_max: i64,
+    /// Longest wait between two rows arriving (reader or PresentMon stalls).
+    last_wall_ms: Option<i64>,
+    gap_max_ms: i64,
+}
+
+impl Timing {
+    fn arrival(&mut self, lag_ms: i64, wall_ms: i64) {
+        if let Some(last) = self.last_wall_ms {
+            self.gap_max_ms = self.gap_max_ms.max(wall_ms - last);
+        }
+        self.last_wall_ms = Some(wall_ms);
+        if self.lag.is_empty() {
+            self.lag = vec![0; 41];
+        }
+        let i = (lag_ms.max(0) / 250).min(40) as usize;
+        self.lag[i] += 1;
+        self.lag_max_ms = self.lag_max_ms.max(lag_ms);
+        self.lag_min_ms = Some(self.lag_min_ms.map_or(lag_ms, |m| m.min(lag_ms)));
+    }
+
+    fn late(&mut self, second: i64, lag_ms: i64, behind: i64) {
+        self.late_seconds = Some(self.late_seconds.map_or((second, second), |(a, b)| (a.min(second), b.max(second))));
+        self.late_lag = Some(self.late_lag.map_or((lag_ms, lag_ms), |(a, b)| (a.min(lag_ms), b.max(lag_ms))));
+        self.late_behind_max = self.late_behind_max.max(behind);
+    }
+
+    fn quantile(&self, q: f64) -> i64 {
+        let total: u64 = self.lag.iter().sum();
+        let rank = ((total as f64) * q).ceil() as u64;
+        let mut seen = 0;
+        for (i, n) in self.lag.iter().enumerate() {
+            seen += n;
+            if seen >= rank.max(1) {
+                return i as i64 * 250;
+            }
+        }
+        10_000
+    }
+
+    fn report(&self) -> String {
+        let mut s = format!(
+            "arrival delay p50 {} ms, p99 {} ms, min {} ms, max {} ms, longest gap between rows {} ms, {} stream(s)",
+            self.quantile(0.5),
+            self.quantile(0.99),
+            self.lag_min_ms.unwrap_or(0),
+            self.lag_max_ms,
+            self.gap_max_ms,
+            self.streams
+        );
+        if let (Some((a, b)), Some((lo, hi))) = (self.late_seconds, self.late_lag) {
+            s.push_str(&format!(
+                "; late frames from seconds {a}-{b} of the session, delay {lo}-{hi} ms, up to {} s behind the newest closed second",
+                self.late_behind_max
+            ));
+        }
+        s
+    }
 }
 
 impl SessionFrames {
@@ -389,6 +466,8 @@ impl SessionFrames {
             gpu_busy: Mean::default(),
             closed_through: None,
             late_frames: 0,
+            newest_at: None,
+            timing: Timing::default(),
             modes: HashMap::new(),
             runtimes: HashMap::new(),
             last_frame_wall_ms: None,
@@ -406,9 +485,14 @@ impl SessionFrames {
     /// `wall_ms`: when the row arrived. The first row of a stream anchors
     /// PresentMon's clock to wall time; later rows use their own timestamps.
     pub fn push(&mut self, frame: Frame, wall_ms: i64) {
+        if self.offset_ms.is_none() {
+            self.timing.streams += 1;
+            self.timing.last_wall_ms = None;
+        }
         let offset = *self.offset_ms.get_or_insert(wall_ms as f64 - frame.time_ms);
         let at = (offset + frame.time_ms) as i64;
         self.last_frame_wall_ms = Some(wall_ms);
+        self.timing.arrival(wall_ms - at, wall_ms);
         if at < self.session_start_ms {
             return;
         }
@@ -425,12 +509,19 @@ impl SessionFrames {
                 self.recent.push_back((wall_ms, ms as f32));
             }
         }
+        self.newest_at = Some(self.newest_at.map_or(at, |n| n.max(at)));
         let second = (at - self.session_start_ms) / 1000;
         if self.closed_through.is_some_and(|c| second <= c) {
             self.late_frames += 1;
+            self.timing.late(second, wall_ms - at, self.closed_through.unwrap_or(0) - second);
             return;
         }
         self.open.entry(second).or_default().push(frame);
+    }
+
+    /// How frames arrived compared with their own time: for the log.
+    pub fn timing_report(&self) -> String {
+        self.timing.report()
     }
 
     /// Newest pacing frame times (oldest first), at most `max`.
@@ -464,9 +555,27 @@ impl SessionFrames {
         self.last_frame_wall_ms
     }
 
-    /// Closes every second that ended more than `settle_ms` before `wall_ms`.
+    /// Closes every second that ended more than `settle_ms` before the newest
+    /// frame received, and before `wall_ms`. Frame data, not the clock, sets
+    /// the pace: PresentMon's rows can arrive seconds late when the CPU is
+    /// saturated (4 s seen in a test, 745 frames lost in a TLOU session when
+    /// seconds closed by the clock alone). When no frame has arrived for
+    /// QUIET_MS (paused, minimised, menus without presents) the clock closes
+    /// what is left.
     pub fn close_until(&mut self, wall_ms: i64, settle_ms: i64) {
-        let limit = (wall_ms - settle_ms - self.session_start_ms) / 1000;
+        let quiet = self.last_frame_wall_ms.is_none_or(|last| wall_ms - last >= QUIET_MS);
+        let mut until = wall_ms - settle_ms;
+        if !quiet {
+            if let Some(newest) = self.newest_at {
+                until = until.min(newest - settle_ms);
+            }
+        }
+        self.close_before(until);
+    }
+
+    /// Closes every second that ended at or before `until_ms` (wall time).
+    fn close_before(&mut self, until_ms: i64) {
+        let limit = (until_ms - self.session_start_ms).div_euclid(1000);
         let mut ready: Vec<i64> = self.open.keys().copied().filter(|s| *s < limit).collect();
         ready.sort_unstable();
         for second in ready {
@@ -478,7 +587,7 @@ impl SessionFrames {
 
     /// Closes everything still open (session end).
     pub fn close_all(&mut self) {
-        self.close_until(i64::MAX / 2, 0);
+        self.close_before(i64::MAX / 2);
         if let Some(held) = self.held.take() {
             self.commit(held, None);
         }
@@ -743,7 +852,7 @@ mod tests {
             s.push(frame(1, "game", i as f64 * 10.0, 10.0), i * 10);
         }
         s.push(frame(2, "launcher", 500.0, 500.0), 500);
-        s.close_until(3_000, 1000);
+        s.close_until(QUIET_MS + 1_000, 1000);
         // Second 1: game speeds up to 200 fps; the launcher keeps presenting.
         for i in 0..200 {
             s.push(frame(1, "game", 1000.0 + i as f64 * 5.0, 5.0), 1000 + i * 5);
@@ -847,6 +956,43 @@ mod tests {
         assert_eq!(h.total(), 100);
         assert_eq!(h.worst_average_ms(0.01), Some(400.0));
         assert_eq!(h.counts_blob().len(), BUCKETS * 4);
+    }
+
+    #[test]
+    fn seconds_wait_for_frames_that_arrive_late() {
+        let mut s = SessionFrames::new(0);
+        // Second 0 arrives on time; seconds 1-4 are held up and arrive
+        // together at 5.5 s (PresentMon behind on a saturated CPU).
+        for i in 0..100 {
+            s.push(frame(1, "a", i as f64 * 10.0, 10.0), i * 10);
+        }
+        for wall in [2_000, 3_000, 4_000, 5_000] {
+            s.close_until(wall, 3_000);
+        }
+        for i in 100..500 {
+            s.push(frame(1, "a", i as f64 * 10.0, 10.0), 5_500);
+        }
+        s.close_until(6_000, 3_000);
+        s.close_all();
+        let samples = s.take_samples();
+        let summary = s.summary();
+        assert_eq!(summary.late_frames, 0);
+        assert_eq!(summary.frames_presented, 500);
+        assert_eq!(samples.iter().map(|x| x.frames).collect::<Vec<_>>(), vec![100; 5]);
+    }
+
+    #[test]
+    fn quiet_capture_closes_by_the_clock() {
+        let mut s = SessionFrames::new(0);
+        for i in 0..100 {
+            s.push(frame(1, "a", i as f64 * 10.0, 10.0), i * 10);
+        }
+        // No frames afterwards (minimised): the clock closes second 0 once
+        // the capture has been quiet long enough.
+        s.close_until(5_000, 3_000);
+        assert_eq!(s.closed_through, None);
+        s.close_until(QUIET_MS + 1_000, 3_000);
+        assert_eq!(s.closed_through, Some(0));
     }
 
     #[test]

@@ -666,10 +666,12 @@ impl Worker {
                 let mut status = "no capture".to_string();
                 if let Some(mut cap) = captures.remove(&game_id) {
                     cap.stop();
+                    let mut timing = None;
                     if let Ok(mut frames) = cap.frames.lock() {
                         frames.close_all();
                         let rest = frames.take_samples();
                         cap.pending_frames.extend(rest);
+                        timing = Some(frames.timing_report());
                     }
                     self.flush(conn, &mut cap, session_id);
                     if let Some(summary) = self.save_summaries(conn, &cap, session_id) {
@@ -685,6 +687,9 @@ impl Worker {
                             ));
                             if summary.late_frames > 0 {
                                 self.log.line(format!("  {} frame(s) arrived after their second closed, left out", summary.late_frames));
+                            }
+                            if let Some(report) = timing {
+                                self.log.line(format!("  Frame timing: {report}"));
                             }
                             "captured".into()
                         } else {

@@ -155,14 +155,43 @@ pub struct Second {
     pub cpu_busy_ms: Option<f64>,
     /// Load of the busiest CPU thread.
     pub busiest_core_pct: Option<f64>,
+    /// The session's frame-rate ceiling (`find_cap`), if it has one.
+    pub cap_fps: Option<f64>,
+}
+
+/// A frame-rate ceiling the session sat against: at least a fifth of the
+/// rendering seconds (and 30 or more) within ±0.5 % of one rate, with almost
+/// none above it. A cap, V-Sync or Reflex limit holds a rate that flat; a
+/// CPU or GPU limit wanders more. Returns the median rate of that plateau.
+pub fn find_cap(fps: impl IntoIterator<Item = f64>) -> Option<f64> {
+    let mut v: Vec<f64> = fps.into_iter().filter(|f| *f >= 5.0).collect();
+    if v.len() < 30 {
+        return None;
+    }
+    v.sort_by(|a, b| a.total_cmp(b));
+    // Widest group of values within 1 % of each other (±0.5 % around its middle).
+    let (mut best_lo, mut best_n, mut lo) = (0usize, 0usize, 0usize);
+    for hi in 0..v.len() {
+        while v[hi] > v[lo] * 1.01 {
+            lo += 1;
+        }
+        if hi + 1 - lo > best_n {
+            best_n = hi + 1 - lo;
+            best_lo = lo;
+        }
+    }
+    let cap = v[best_lo + best_n / 2];
+    let above = v.iter().filter(|f| **f > cap * 1.01).count();
+    (best_n >= 30 && best_n * 5 >= v.len() && above * 20 <= v.len()).then_some(cap)
 }
 
 /// What held the frame rate back in one second:
 /// - "gpu": the GPU was busy (load ≥ 92 %, or GPU busy ≥ 85 % of the frame);
 /// - "cpu": the game's CPU work filled the frame (CPU busy ≥ 85 %) and a CPU
 ///   thread was flat out (≥ 90 %) while the GPU waited;
-/// - "capped": the GPU had room and no CPU thread was flat out: a frame cap,
-///   V-Sync or Reflex set the pace (their sleep can make CPU busy look full);
+/// - "capped": the frame rate sat at the session's ceiling (`find_cap`), or
+///   the GPU had room and no CPU thread was flat out: a frame cap, V-Sync or
+///   Reflex set the pace (their sleep can make CPU busy look full);
 /// - "mixed": in between.
 /// Seconds without real rendering (menus at < 5 fps, loading) are skipped.
 pub fn classify(s: &Second) -> Option<&'static str> {
@@ -179,6 +208,11 @@ pub fn classify(s: &Second) -> Option<&'static str> {
     let thread_flat_out = s.busiest_core_pct.is_none_or(|c| c >= 90.0);
     if cpu_fills_frame && thread_flat_out {
         return Some("cpu");
+    }
+    // At the session's ceiling with the GPU not full: the cap set the pace,
+    // even when the GPU was busy most of the frame.
+    if s.cap_fps.is_some_and(|cap| fps >= cap * 0.99) {
+        return Some("capped");
     }
     let gpu_room = match s.gpu_busy_ms {
         Some(busy) => busy < 0.75 * frame_ms && s.gpu_pct.is_none_or(|g| g < 92.0),
@@ -321,6 +355,7 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
             s.gpu_busy_ms.push(r.get(21).ok().flatten());
         }
     }
+    let cap_fps = find_cap((0..samples.t.len()).filter(|i| !samples.loading[*i]).filter_map(|i| samples.fps[i]));
     samples.limit = (0..samples.t.len())
         .map(|i| {
             if samples.loading[i] {
@@ -333,6 +368,7 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
                 gpu_busy_ms: samples.gpu_busy_ms[i],
                 cpu_busy_ms: samples.cpu_busy_ms[i],
                 busiest_core_pct: samples.cpu_max_core_pct[i],
+                cap_fps,
             })
         })
         .collect();
@@ -406,7 +442,34 @@ mod tests {
     use super::*;
 
     fn sec(fps: f64, frame: f64, gpu: Option<f64>, gpu_busy: Option<f64>, cpu_busy: Option<f64>, core: Option<f64>) -> Second {
-        Second { fps: Some(fps), frame_ms: Some(frame), gpu_pct: gpu, gpu_busy_ms: gpu_busy, cpu_busy_ms: cpu_busy, busiest_core_pct: core }
+        Second { fps: Some(fps), frame_ms: Some(frame), gpu_pct: gpu, gpu_busy_ms: gpu_busy, cpu_busy_ms: cpu_busy, busiest_core_pct: core, cap_fps: None }
+    }
+
+    #[test]
+    fn a_flat_ceiling_is_a_cap() {
+        // Stage Tour: held at 157 fps for most of 53 minutes, dips when the
+        // game hitches. GPU busy 73-80 % of the frame: "mixed" before.
+        let mut fps: Vec<f64> = (0..600).map(|i| 157.0 + (i % 7) as f64 * 0.01).collect();
+        fps.extend((0..200).map(|i| 140.0 + (i % 15) as f64));
+        let cap = find_cap(fps.iter().copied()).unwrap();
+        assert!((cap - 157.03).abs() < 0.05);
+        let at_cap = Second { cap_fps: Some(cap), ..sec(157.0, 6.37, Some(70.0), Some(4.9), Some(1.4), Some(50.0)) };
+        assert_eq!(classify(&at_cap), Some("capped"));
+        let below = Second { cap_fps: Some(cap), ..sec(144.0, 6.9, Some(70.0), Some(5.6), Some(2.5), Some(45.0)) };
+        assert_eq!(classify(&below), Some("mixed"));
+        // A full GPU at the cap still reads GPU-limited.
+        let full = Second { cap_fps: Some(cap), ..sec(157.0, 6.37, Some(97.0), Some(6.1), Some(1.4), Some(50.0)) };
+        assert_eq!(classify(&full), Some("gpu"));
+
+        // TLOU, CPU-limited around 72-74 fps: wanders too much for a cap, and
+        // a thread flat out keeps it CPU-limited even if a plateau were found.
+        let tlou: Vec<f64> = (0..1500).map(|i| 71.0 + (i % 40) as f64 * 0.08).collect();
+        assert_eq!(find_cap(tlou.iter().copied()), None);
+        let cpu = Second { cap_fps: Some(72.6), ..sec(72.6, 13.6, Some(52.0), Some(7.5), Some(13.6), Some(100.0)) };
+        assert_eq!(classify(&cpu), Some("cpu"));
+        // Too few seconds or no plateau: no cap.
+        assert_eq!(find_cap([157.0; 20]), None);
+        assert_eq!(find_cap((0..300).map(|i| 60.0 + i as f64 * 0.5)), None);
     }
 
     #[test]
@@ -443,5 +506,18 @@ mod tests {
         many.push(None);
         let v = summarize(&many);
         assert_eq!((v.gpu, v.capped, v.main), (30, 40, Some("capped")));
+    }
+}
+
+#[cfg(test)]
+mod real_db {
+    /// Verdict of one session in a copy of a real database: SS_DB=<copy> SS_SESSION=<id>.
+    #[test]
+    #[ignore]
+    fn verdict_on_a_real_database_copy() {
+        let conn = crate::db::open(std::path::Path::new(&std::env::var("SS_DB").unwrap())).unwrap();
+        let id: i64 = std::env::var("SS_SESSION").unwrap().parse().unwrap();
+        let d = super::session_detail(&conn, id).unwrap();
+        eprintln!("session {id} {}: {:?}", d.session.game_name, d.verdict);
     }
 }

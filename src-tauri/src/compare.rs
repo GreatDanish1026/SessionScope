@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use rusqlite::{params_from_iter, Connection};
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::{classify, summarize, Second, Verdict};
+use crate::analysis::{classify, find_cap, summarize, Second, Verdict};
 use crate::framestats::Histogram;
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -216,22 +216,35 @@ fn stats(conn: &Connection, members: &[&Row]) -> GroupStats {
     g.p99_frame_ms = merged.percentile_ms(0.99);
 
     // Limit verdict over every gameplay second.
+    // Each session's own ceiling (`find_cap`) as on its session page.
     if let Ok(mut stmt) = conn.prepare(&format!(
-        "SELECT fps, frame_p50_ms, gpu_pct, gpu_busy_ms, cpu_busy_ms, cpu_max_core_pct
-         FROM samples WHERE session_id IN ({marks}) AND COALESCE(loading, 0) = 0"
+        "SELECT session_id, fps, frame_p50_ms, gpu_pct, gpu_busy_ms, cpu_busy_ms, cpu_max_core_pct
+         FROM samples WHERE session_id IN ({marks}) AND COALESCE(loading, 0) = 0 ORDER BY session_id"
     )) {
         let seconds = stmt.query_map(params_from_iter(ids.iter()), |r| {
-            Ok(Second {
-                fps: r.get(0)?,
-                frame_ms: r.get(1)?,
-                gpu_pct: r.get(2)?,
-                gpu_busy_ms: r.get(3)?,
-                cpu_busy_ms: r.get(4)?,
-                busiest_core_pct: r.get(5)?,
-            })
+            Ok((
+                r.get::<_, i64>(0)?,
+                Second {
+                    fps: r.get(1)?,
+                    frame_ms: r.get(2)?,
+                    gpu_pct: r.get(3)?,
+                    gpu_busy_ms: r.get(4)?,
+                    cpu_busy_ms: r.get(5)?,
+                    busiest_core_pct: r.get(6)?,
+                    cap_fps: None,
+                },
+            ))
         });
         if let Ok(seconds) = seconds {
-            let limits: Vec<Option<&'static str>> = seconds.flatten().map(|s| classify(&s)).collect();
+            let mut by_session: BTreeMap<i64, Vec<Second>> = BTreeMap::new();
+            for (id, s) in seconds.flatten() {
+                by_session.entry(id).or_default().push(s);
+            }
+            let mut limits: Vec<Option<&'static str>> = Vec::new();
+            for list in by_session.values() {
+                let cap_fps = find_cap(list.iter().filter_map(|s| s.fps));
+                limits.extend(list.iter().map(|s| classify(&Second { cap_fps, ..*s })));
+            }
             g.verdict = summarize(&limits);
         }
     }
