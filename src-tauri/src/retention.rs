@@ -90,6 +90,29 @@ pub fn compact(conn: &Connection) {
     let _ = conn.execute_batch("VACUUM");
 }
 
+/// Compacts when deleted data left a fifth of the file (and 1 MB or more)
+/// unused: deleting a session frees its pages but keeps the file size.
+pub fn compact_if_worth_it(conn: &Connection) -> bool {
+    let (pages, free, size): (i64, i64, i64) = conn
+        .query_row(
+            "SELECT page_count, freelist_count, page_size FROM pragma_page_count(), pragma_freelist_count(), pragma_page_size()",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap_or((0, 0, 0));
+    if free * 5 >= pages && free * size >= 1 << 20 {
+        compact(conn);
+        true
+    } else {
+        false
+    }
+}
+
+/// Hours of per-second timelines kept, for the growth estimate in Settings.
+pub fn timeline_hours(conn: &Connection) -> f64 {
+    conn.query_row("SELECT COUNT(*) FROM samples", [], |r| r.get::<_, i64>(0)).unwrap_or(0) as f64 / 3600.0
+}
+
 /// Sessions and their oldest start, for the Settings page.
 pub fn session_count_and_oldest(conn: &Connection) -> (i64, Option<i64>) {
     conn.query_row("SELECT COUNT(*), MIN(started_at) FROM sessions", [], |r| Ok((r.get(0)?, r.get(1)?)))

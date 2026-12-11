@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Archive, Cpu, Gauge, Layers, MonitorPlay, Save, Tag, Timer, TrendingDown, X, Zap } from "lucide-react";
+import { fgDelayMs } from "../lib/fgDelay";
+import { AlertTriangle, ArrowLeft, Archive, Cpu, Gauge, Layers, MonitorPlay, Save, Tag, Timer, TrendingDown, X, Zap } from "lucide-react";
 
 import ConfirmDialog, { DeleteButton } from "../components/ConfirmDialog";
 import ExportButton from "../components/ExportButton";
@@ -65,7 +66,45 @@ function presentModeParts(mode) {
   return [rest, kind];
 }
 
-function StatTile({ icon: Icon, color, label, value, unit, detail, text }) {
+const gb = (mb) => (mb / 1024).toFixed(1);
+
+/** "VRAM nearly full": shown after 30 s or more at 95 % of the GPU's memory,
+ * with how many of the session's stutters came in that time. */
+function VramNote({ full }) {
+  if (!full) return null;
+  const share = full.seconds / Math.max(1, full.playSeconds);
+  // Stutters come more often while full than the rest of the time.
+  const restSeconds = Math.max(1, full.playSeconds - full.seconds);
+  const rateFull = full.stutters / Math.max(1, full.seconds);
+  const rateRest = (full.stuttersTotal - full.stutters) / restSeconds;
+  const worse = full.stutters >= 3 && rateFull > 2 * rateRest;
+  const ratio = rateRest > 0 ? rateFull / rateRest : Infinity;
+  return (
+    <section className="card flex items-start gap-4 px-6 py-4">
+      <span className="mt-0.5 flex shrink-0 items-center gap-1.5 rounded-md bg-[var(--color-warning)]/15 px-2 py-1 text-xs font-medium text-[var(--color-warning)]">
+        <AlertTriangle size={13} /> VRAM nearly full
+      </span>
+      <div className="min-w-0 text-sm text-[var(--color-ink-2)]">
+        <span className="text-[var(--color-ink)]">
+          Video memory was 95% full or more for {formatDuration(full.seconds * 1000)} of play (
+          {Math.max(1, Math.round(share * 100))}%), peaking at {gb(full.peakMb)} of {gb(full.totalMb)} GB.
+        </span>{" "}
+        {full.stuttersTotal > 0 && (
+          <>
+            {full.stutters} of the session's {full.stuttersTotal} stutters came in that time
+            {worse ? `, ${ratio >= 10 ? "10+" : num(ratio)} times as often as the rest of the time` : ""}
+            .{" "}
+          </>
+        )}
+        {worse
+          ? "When the memory runs out, Windows moves textures to system memory and the game waits for them: lower the texture quality, or close other programs using the GPU."
+          : "Games often fill most of the memory on purpose; it only matters when stutters come with it."}
+      </div>
+    </section>
+  );
+}
+
+function StatTile({ icon: Icon, color, label, value, unit, detail, detailTitle, text }) {
   return (
     <div className="card flex flex-col gap-2 px-4 py-3.5">
       <div className="flex items-center gap-2 text-xs text-[var(--color-ink-2)]">
@@ -79,7 +118,11 @@ function StatTile({ icon: Icon, color, label, value, unit, detail, text }) {
         {value}
         {unit && <span className="ml-1 text-sm font-normal text-[var(--color-ink-3)]">{unit}</span>}
       </div>
-      {detail && <div className="truncate text-xs text-[var(--color-ink-3)]">{detail}</div>}
+      {detail && (
+        <div className="truncate text-xs text-[var(--color-ink-3)]" title={detailTitle ?? detail}>
+          {detail}
+        </div>
+      )}
     </div>
   );
 }
@@ -333,8 +376,8 @@ function Hitches({ detail }) {
           : "Sessions from SessionScope 1.2.0 on also show whether the game was reading data at each hitch."}
       </p>
       <div
-        className={`grid gap-x-4 text-sm ${
-          reads ? "grid-cols-[8rem_minmax(4rem,1fr)_5rem_7rem_5.5rem_minmax(16rem,2fr)]" : "grid-cols-[8rem_minmax(4rem,1fr)_5rem_7rem_5.5rem]"
+        className={`grid overflow-x-auto gap-x-4 text-sm ${
+          reads ? "grid-cols-[7rem_minmax(2rem,1fr)_4.5rem_6.5rem_5rem_minmax(12rem,2fr)]" : "grid-cols-[8rem_minmax(4rem,1fr)_5rem_7rem_5.5rem]"
         }`}
       >
         {heads.map((h, i) => (
@@ -439,6 +482,7 @@ function Compare({ detail, compare, onPick }) {
           </p>
         </div>
         <select
+          aria-label="Session to compare with"
           value={b?.id ?? ""}
           onChange={(e) => onPick(e.target.value ? Number(e.target.value) : null)}
           className="rounded-lg bg-[var(--color-raised)] px-3 py-2 text-sm outline-none"
@@ -599,6 +643,7 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
   const fg = (s.framesGenerated ?? 0) > 0;
   // The game's own frame rate: presents less generated frames.
   const renderedFps = fg && s.avgFps != null ? s.avgFps * (1 - s.framesGenerated / Math.max(1, s.framesPresented)) : null;
+  const fgDelay = fgDelayMs(s.avgFps, renderedFps);
   const playHours = Math.max(0, durationMs - (s.loadingMs ?? 0)) / 3_600_000;
   const game = { id: s.gameId, name: s.gameName, store: s.store, coverPath: s.coverPath, artVersion: s.artVersion };
 
@@ -612,7 +657,7 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
           <button onClick={onBack} className="mb-2 flex items-center gap-1.5 text-xs text-[var(--color-ink-2)] hover:text-[var(--color-ink)]">
             <ArrowLeft size={14} /> {backLabel}
           </button>
-          <h1 className="truncate text-2xl font-semibold tracking-tight">{s.gameName}</h1>
+          <h1 className="truncate text-2xl font-semibold tracking-tight" title={s.gameName}>{s.gameName}</h1>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[var(--color-ink-2)]">
             <StoreBadge store={s.store} />
             <span>{longDate(s.startedAt)}</span>
@@ -625,7 +670,7 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
             {s.state === "interrupted" && <span>· interrupted</span>}
             {s.state === "active" && <span style={{ color: "var(--color-good)" }}>· running</span>}
           </div>
-          <div className="mt-1 truncate text-xs text-[var(--color-ink-3)]">
+          <div className="mt-1 text-xs text-[var(--color-ink-3)]">
             {[s.gpuName, s.gpuDriver && `driver ${s.gpuDriver}`, s.cpuName, s.presentRuntime, s.presentMode].filter(Boolean).join(" · ")}
           </div>
           <SetupChips setup={s.setup} />
@@ -690,7 +735,18 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
               label="Frame generation"
               value={num((s.framesGenerated / Math.max(1, s.framesPresented)) * 100)}
               unit="% generated"
-              detail={renderedFps != null ? `game renders ~${num(renderedFps)} fps` : `${num(s.framesDisplayed)} displayed`}
+              detail={
+                renderedFps == null
+                  ? `${num(s.framesDisplayed)} displayed`
+                  : fgDelay != null
+                    ? `renders ~${num(renderedFps)} fps · +${num(fgDelay)} ms delay`
+                    : `game renders ~${num(renderedFps)} fps`
+              }
+              detailTitle={
+                fgDelay != null
+                  ? `The game renders about ${num(renderedFps)} fps. Frame generation holds each of those frames back for ${num(fgDelay, 1)} ms while the generated frame is shown first, so what you do reaches the screen at least that much later (the generation work adds a little more). Before and after with frame generation off shows what it costs in rendered frames.`
+                  : undefined
+              }
             />
           ) : (
             <StatTile
@@ -716,6 +772,7 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
       ) : (
         <>
           <Verdict verdict={detail.verdict} />
+          <VramNote full={detail.vramFull} />
           <Timeline detail={detail} compare={compare} />
           <Hitches detail={detail} />
         </>

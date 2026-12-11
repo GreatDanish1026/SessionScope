@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-guess-game-name"
+description = "Enables the guess_game_name command without any pre-configured scope."
+commands.allow = ["guess_game_name"]
+
+[[permission]]
+identifier = "deny-guess-game-name"
+description = "Denies the guess_game_name command without any pre-configured scope."
+commands.deny = ["guess_game_name"]

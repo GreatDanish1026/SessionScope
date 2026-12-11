@@ -77,7 +77,7 @@ export default function FrameHistogram({ histogram, compare, color = "var(--metr
   const ticks = Array.from({ length: Math.round(top / step) }, (_, i) => (i + 1) * step);
 
   return (
-    <div ref={measure} className="relative" onMouseLeave={() => setHover(null)}>
+    <div ref={measure} className="relative min-w-0 overflow-hidden" onMouseLeave={() => setHover(null)}>
       <svg width={width} height={HEIGHT + 24} className="block">
         {ticks.map((t) => (
           <g key={t}>

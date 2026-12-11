@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remove-cpu-temp"
+description = "Enables the remove_cpu_temp command without any pre-configured scope."
+commands.allow = ["remove_cpu_temp"]
+
+[[permission]]
+identifier = "deny-remove-cpu-temp"
+description = "Denies the remove_cpu_temp command without any pre-configured scope."
+commands.deny = ["remove_cpu_temp"]

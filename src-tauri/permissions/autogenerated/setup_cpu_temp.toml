@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-setup-cpu-temp"
+description = "Enables the setup_cpu_temp command without any pre-configured scope."
+commands.allow = ["setup_cpu_temp"]
+
+[[permission]]
+identifier = "deny-setup-cpu-temp"
+description = "Denies the setup_cpu_temp command without any pre-configured scope."
+commands.deny = ["setup_cpu_temp"]

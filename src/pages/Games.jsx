@@ -110,7 +110,7 @@ function GameCard({ game, playing, onOpen }) {
         )}
       </div>
       <div className="min-w-0 px-0.5">
-        <div className="truncate text-sm font-medium">{game.name}</div>
+        <div className="truncate text-sm font-medium" title={game.name}>{game.name}</div>
         <div className="truncate text-xs text-[var(--color-ink-3)]">
           {game.totalMs ? `${formatDuration(game.totalMs)} · ${formatWhen(game.lastPlayed)}` : game.installed ? "Not played yet" : "Uninstalled"}
         </div>
@@ -214,7 +214,10 @@ export default function Games({ games, folders, scanInfo, onChanged, onOpen, liv
           <h1 className="text-2xl font-semibold tracking-tight">Games</h1>
           <p className="mt-1 text-sm text-[var(--color-ink-2)]">
             {scanInfo
-              ? `${scanInfo.total} installed games found in ${scanInfo.durationMs} ms · scanned ${formatWhen(scanInfo.finishedAt)}`
+              ? // The same count as Home's "Games watched": installed and not ignored.
+                `${games.filter((g) => g.installed && !g.ignored).length} games watched${
+                  games.some((g) => g.ignored) ? ` · ${games.filter((g) => g.ignored).length} ignored` : ""
+                } · scanned ${formatWhen(scanInfo.finishedAt)} in ${scanInfo.durationMs} ms`
               : "Scanning your stores…"}
           </p>
         </div>
@@ -271,6 +274,7 @@ export default function Games({ games, folders, scanInfo, onChanged, onOpen, liv
             />
           </div>
           <select
+            aria-label="Sort games"
             value={sort}
             onChange={(e) => setSort(e.target.value)}
             className="rounded-lg bg-[var(--color-raised)] px-3 py-2 text-xs text-[var(--color-ink)] outline-none"
@@ -345,7 +349,7 @@ export default function Games({ games, folders, scanInfo, onChanged, onOpen, liv
               className="group grid grid-cols-[1fr_7rem_6rem_7rem_8rem_4rem] items-center gap-3 rounded-lg border-b border-[var(--color-hairline)] px-2 py-2.5 last:border-b-0 hover:bg-[var(--color-raised)]/40"
             >
               <div className={`min-w-0 cursor-pointer ${g.ignored ? "opacity-50" : ""}`} onClick={() => onOpen(g.id)}>
-                <div className="truncate text-sm font-medium hover:text-[var(--color-accent)]">
+                <div className="truncate text-sm font-medium hover:text-[var(--color-accent)]" title={g.name}>
                   {g.name}
                   {g.ignored && <span className="ml-2 text-xs text-[var(--color-ink-3)]">ignored</span>}
                   {!g.installed && <span className="ml-2 text-xs text-[var(--color-ink-3)]">uninstalled</span>}

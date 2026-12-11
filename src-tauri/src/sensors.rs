@@ -530,12 +530,12 @@ mod win {
     pub fn helper_main() -> i32 {
         let Some(mut out) = Writer::create() else { return 2 };
         let cpu = detect_cpu();
-        let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
+        // The module built into this exe (also written next to it at setup).
         let opened = match module_name(cpu) {
             None => Err(HelperStatus::UnsupportedCpu),
-            Some(name) => match std::fs::read(dir.join("pawnio").join(name)) {
-                Err(_) => Err(HelperStatus::ModuleMissing),
-                Ok(module) => PawnIo::open(&module),
+            Some(name) => match super::MODULES.iter().find(|(n, _)| *n == name) {
+                None => Err(HelperStatus::ModuleMissing),
+                Some((_, module)) => PawnIo::open(module),
             },
         };
         let lock = PciLock::new();
@@ -631,22 +631,42 @@ fn stop_running_helpers() {
     let _ = run_quiet("taskkill.exe", &["/f", "/fi", &me, "/im", HELPER_EXE]);
 }
 
+/// The PawnIO modules, built into the exe: the elevated setup never reads
+/// them from the user's (writable) app folder.
+const MODULES: &[(&str, &[u8])] = &[
+    ("AMDFamily17.bin", include_bytes!("../pawnio/AMDFamily17.bin")),
+    ("IntelMSR.bin", include_bytes!("../pawnio/IntelMSR.bin")),
+];
+
+/// Opens this exe so that nothing can rename, replace or write it while the
+/// handle is open: the elevated setup copies exactly the file it runs from,
+/// not one swapped in at the same path after the UAC prompt.
+fn open_self_locked() -> Result<std::fs::File, String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0x1); // FILE_SHARE_READ only: no write, rename or delete
+    }
+    options.open(&me).map_err(|e| format!("Could not read the helper: {e}"))
+}
+
 /// Elevated: copies the helper and modules into Program Files and registers
-/// the scheduled task for `user`.
-fn install(source: &Path, user: &str) -> Result<(), String> {
+/// the scheduled task for `user`. `_source` (the app folder) is no longer
+/// read: everything comes from this exe.
+fn install(_source: &Path, user: &str) -> Result<(), String> {
+    let mut me = open_self_locked()?;
     let dest = installed_dir();
     stop_running_helpers();
     std::fs::create_dir_all(dest.join("pawnio")).map_err(|e| format!("Could not create {}: {e}", dest.display()))?;
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let helper = dest.join(HELPER_EXE);
-    std::fs::copy(&me, &helper).map_err(|e| format!("Could not copy the helper: {e}"))?;
-    let modules = std::fs::read_dir(source.join("pawnio")).map_err(|e| format!("PawnIO modules not found: {e}"))?;
-    for entry in modules.flatten() {
-        let path = entry.path();
-        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("bin")) {
-            std::fs::copy(&path, dest.join("pawnio").join(entry.file_name()))
-                .map_err(|e| format!("Could not copy {}: {e}", path.display()))?;
-        }
+    let mut out = std::fs::File::create(&helper).map_err(|e| format!("Could not copy the helper: {e}"))?;
+    std::io::copy(&mut me, &mut out).map_err(|e| format!("Could not copy the helper: {e}"))?;
+    drop(out);
+    for (name, bytes) in MODULES {
+        std::fs::write(dest.join("pawnio").join(name), bytes).map_err(|e| format!("Could not write {name}: {e}"))?;
     }
     std::fs::write(dest.join("version.txt"), PROTOCOL.to_string()).map_err(|e| e.to_string())?;
     // Task Scheduler reads UTF-16 XML.

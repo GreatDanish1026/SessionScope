@@ -23,14 +23,16 @@ function FallbackCover({ game }) {
   const { color } = storeInfo(game.store);
   return (
     <div
-      className="flex h-full w-full flex-col justify-between p-4"
+      className="flex h-full w-full flex-col justify-between p-[9cqw] @max-[7rem]:items-center @max-[7rem]:justify-center"
       style={{
         background: `radial-gradient(120% 80% at 0% 0%, color-mix(in oklab, ${color} 45%, transparent), transparent 70%),
           linear-gradient(160deg, var(--color-raised), var(--color-panel))`,
       }}
     >
-      <span className="text-4xl font-semibold tracking-tight text-white/90">{initials(game.name)}</span>
-      <span className="line-clamp-3 text-sm font-semibold leading-snug text-white/85">{game.name}</span>
+      <span className="text-[clamp(0.75rem,26cqw,2.25rem)] font-semibold leading-none tracking-tight text-white/90">
+        {initials(game.name)}
+      </span>
+      <span className="line-clamp-3 text-sm font-semibold leading-snug text-white/85 @max-[7rem]:hidden">{game.name}</span>
     </div>
   );
 }
@@ -40,7 +42,7 @@ export default function GameCover({ game, className = "" }) {
   const [failed, setFailed] = useState(false);
   const src = artUrl(game.coverPath, game.artVersion);
   return (
-    <div className={`relative aspect-[2/3] overflow-hidden rounded-xl bg-[var(--color-raised)] ${className}`}>
+    <div className={`@container relative aspect-[2/3] overflow-hidden rounded-xl bg-[var(--color-raised)] ${className}`}>
       {src && !failed ? (
         <img
           src={src}

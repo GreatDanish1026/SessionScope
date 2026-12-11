@@ -609,25 +609,28 @@ pub fn insert_hw_samples(conn: &Connection, session_id: i64, samples: &[crate::t
                      process_read_mbps = excluded.process_read_mbps",
             )
             .map_err(sql_err("Could not save telemetry"))?;
+        // Whole numbers where decimals add nothing (MB, W, °C, CPU %): SQLite
+        // stores them in 1-3 bytes instead of 8 (migration 15).
+        let whole = |v: Option<f64>| v.map(f64::round);
         for s in samples {
             let (sys, gpu, p) = (&s.system, &s.system.gpu, &s.process);
             stmt.execute(params![
                 session_id,
                 s.t_ms,
-                sys.cpu_pct,
-                sys.cpu_max_core_pct,
-                p.cpu_pct,
+                whole(sys.cpu_pct),
+                whole(sys.cpu_max_core_pct),
+                whole(p.cpu_pct),
                 gpu.pct,
                 gpu.clock_mhz,
                 gpu.mem_clock_mhz,
                 gpu.temp_c,
-                gpu.power_w,
+                whole(gpu.power_w),
                 gpu.fan_pct,
                 gpu.throttle.map(|t| t as i64),
-                gpu.vram_used_mb,
-                sys.ram_used_mb,
-                p.ram_mb,
-                sys.cpu_temp_c,
+                whole(gpu.vram_used_mb),
+                whole(sys.ram_used_mb),
+                whole(p.ram_mb),
+                whole(sys.cpu_temp_c),
                 p.read_mb_s
             ])
             .map_err(sql_err("Could not save telemetry"))?;
@@ -661,6 +664,19 @@ pub fn set_session_hardware(conn: &Connection, session_id: i64, gpu: Option<&str
         "UPDATE sessions SET gpu_name = ?2, gpu_driver = ?3, cpu_name = ?4 WHERE id = ?1",
         params![session_id, gpu, driver, cpu],
     );
+}
+
+/// Records the GPU's own memory on a session; older sessions on the same GPU
+/// that never had it get it too (they were recorded before 1.3.0).
+pub fn set_session_vram_total(conn: &Connection, session_id: i64, gpu: Option<&str>, total_mb: f64) {
+    let mb = total_mb.round() as i64;
+    let _ = conn.execute("UPDATE sessions SET vram_total_mb = ?2 WHERE id = ?1", params![session_id, mb]);
+    if let Some(gpu) = gpu {
+        let _ = conn.execute(
+            "UPDATE sessions SET vram_total_mb = ?1 WHERE vram_total_mb IS NULL AND gpu_name = ?2",
+            params![mb, gpu],
+        );
+    }
 }
 
 /// Records the game's version on a session: the exe's version resource and,

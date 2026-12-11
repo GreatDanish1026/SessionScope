@@ -132,3 +132,13 @@ body {
 .uchart .u-cursor-y {
   display: none;
 }
+
+/* Keyboard focus is always visible (mouse clicks show no ring). Fields set
+   outline-none for the mouse; this wins for keyboard focus only. */
+:where(button, a, select, input, textarea, [tabindex], [role="switch"]):focus-visible {
+  outline: 2px solid var(--color-accent) !important;
+  outline-offset: 2px;
+}
+:where(input[type="text"], input[type="search"], input:not([type]), textarea):focus-visible {
+  outline-offset: 0;
+}

@@ -46,7 +46,7 @@ function Notes({ text }) {
   );
 }
 
-export default function WhatsNew({ whatsNew, onClose, afterUpdate = true }) {
+export default function WhatsNew({ whatsNew, onClose, afterUpdate = true, subtitle }) {
   useEffect(() => {
     const onKey = (e) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -66,7 +66,8 @@ export default function WhatsNew({ whatsNew, onClose, afterUpdate = true }) {
           <div className="min-w-0 flex-1">
             <h2 className="text-base font-semibold">What's new in {whatsNew.version}</h2>
             <p className="text-xs text-[var(--color-ink-3)]">
-              {afterUpdate ? "SessionScope updated itself. Your sessions and settings are kept." : "The changes in this version."}
+              {subtitle ??
+                (afterUpdate ? "SessionScope updated itself. Your sessions and settings are kept." : "The changes in this version.")}
             </p>
           </div>
           <button

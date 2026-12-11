@@ -150,6 +150,50 @@ pub struct SessionDetail {
     pub hitch_total: usize,
     /// Restarts and process switches, for the timeline.
     pub events: Vec<crate::games::SessionEvent>,
+    /// Time with the GPU's memory nearly full, when there was enough of it.
+    pub vram_full: Option<VramFull>,
+}
+
+/// VRAM in use at this share of the GPU's own memory is "nearly full":
+/// past it Windows starts moving the game's data out to system memory.
+const VRAM_FULL_SHARE: f64 = 0.95;
+/// Less time than this nearly full is a passing peak, not worth a note.
+const VRAM_FULL_MIN_S: usize = 30;
+
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VramFull {
+    pub total_mb: f64,
+    pub peak_mb: f64,
+    /// Play seconds (loading and menus left out) at or above the line.
+    pub seconds: usize,
+    pub play_seconds: usize,
+    /// Stutters in those seconds, and in all play.
+    pub stutters: i64,
+    pub stutters_total: i64,
+}
+
+/// Seconds of play with VRAM nearly full and the stutters in them.
+pub fn vram_full(s: &Samples, total_mb: Option<f64>) -> Option<VramFull> {
+    let total = total_mb.filter(|t| *t > 0.0)?;
+    let line = total * VRAM_FULL_SHARE;
+    let (mut seconds, mut play, mut stutters, mut stutters_total, mut peak) = (0, 0, 0, 0, 0.0f64);
+    for i in 0..s.t.len() {
+        if s.loading.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        let st = s.stutters.get(i).copied().flatten().unwrap_or(0);
+        play += 1;
+        stutters_total += st;
+        if let Some(v) = s.vram_used_mb.get(i).copied().flatten() {
+            peak = peak.max(v);
+            if v >= line {
+                seconds += 1;
+                stutters += st;
+            }
+        }
+    }
+    (seconds >= VRAM_FULL_MIN_S).then_some(VramFull { total_mb: total, peak_mb: peak, seconds, play_seconds: play, stutters, stutters_total })
 }
 
 /// Stutter seconds this close together are one hitch cluster.
@@ -536,7 +580,12 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
 
     let (hitches, hitch_total) = hitches(&samples);
     let events = crate::games::session_events(conn, session_id);
-    Ok(SessionDetail { session, samples, histogram, verdict, siblings, hitches, hitch_total, events })
+    let vram_total: Option<f64> = conn
+        .query_row("SELECT vram_total_mb FROM sessions WHERE id = ?1", [session_id], |r| r.get(0))
+        .ok()
+        .flatten();
+    let vram_full = vram_full(&samples, vram_total);
+    Ok(SessionDetail { session, samples, histogram, verdict, siblings, hitches, hitch_total, events, vram_full })
 }
 
 pub fn set_notes(conn: &Connection, session_id: i64, notes: &str, tags: &[String]) -> Result<(), String> {
@@ -642,6 +691,33 @@ mod tests {
         assert_eq!(total, 1);
         assert_eq!((list[0].stutters, list[0].read_stutters, list[0].cause), (20, Some(2), Some("quiet")));
         assert_eq!(list[0].read_peak_mbps, Some(300.0));
+    }
+
+    #[test]
+    fn vram_nearly_full_needs_time_and_counts_its_stutters() {
+        // 16 GB card: 40 s at 15.6 GB with 6 stutters, 100 s below with 2;
+        // 20 s of loading at 16 GB do not count.
+        let mut s = Samples::default();
+        for i in 0..160 {
+            let (vram, stutter, loading) = match i {
+                0..20 => (16_200.0, 1, true),
+                20..60 => (15_600.0, (i % 7 == 0) as i64, false),
+                _ => (12_000.0, (i % 50 == 0) as i64, false),
+            };
+            s.t.push(i as f64);
+            s.vram_used_mb.push(Some(vram));
+            s.stutters.push(Some(stutter));
+            s.loading.push(loading);
+        }
+        let full = vram_full(&s, Some(16_303.0)).unwrap();
+        assert_eq!((full.seconds, full.play_seconds, full.stutters, full.stutters_total), (40, 140, 6, 8));
+        assert_eq!(full.peak_mb, 15_600.0);
+        // A passing peak (under 30 s) or an unknown card size: no note.
+        assert!(vram_full(&s, Some(16_303.0)).is_some() && vram_full(&s, None).is_none());
+        for v in s.vram_used_mb.iter_mut().skip(45) {
+            *v = Some(12_000.0);
+        }
+        assert!(vram_full(&s, Some(16_303.0)).is_none());
     }
 
     #[test]

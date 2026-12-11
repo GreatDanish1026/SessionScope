@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-all-session-tags"
+description = "Enables the all_session_tags command without any pre-configured scope."
+commands.allow = ["all_session_tags"]
+
+[[permission]]
+identifier = "deny-all-session-tags"
+description = "Denies the all_session_tags command without any pre-configured scope."
+commands.deny = ["all_session_tags"]

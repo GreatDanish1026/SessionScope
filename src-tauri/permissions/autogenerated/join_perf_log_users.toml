@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-join-perf-log-users"
+description = "Enables the join_perf_log_users command without any pre-configured scope."
+commands.allow = ["join_perf_log_users"]
+
+[[permission]]
+identifier = "deny-join-perf-log-users"
+description = "Denies the join_perf_log_users command without any pre-configured scope."
+commands.deny = ["join_perf_log_users"]

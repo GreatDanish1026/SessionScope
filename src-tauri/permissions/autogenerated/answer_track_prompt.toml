@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-answer-track-prompt"
+description = "Enables the answer_track_prompt command without any pre-configured scope."
+commands.allow = ["answer_track_prompt"]
+
+[[permission]]
+identifier = "deny-answer-track-prompt"
+description = "Denies the answer_track_prompt command without any pre-configured scope."
+commands.deny = ["answer_track_prompt"]

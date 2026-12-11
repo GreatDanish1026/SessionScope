@@ -196,11 +196,63 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (session_id, t_ms, kind)
     ) WITHOUT ROWID;
     "#,
+    // 15: whole-number readings (MB, W, °C, %, MHz) in INTEGER columns. The
+    // bundled SQLite (3.54) keeps a whole number in a REAL column at 8 bytes;
+    // an INTEGER column stores it in 1-3 (a value with decimals stays REAL).
+    // About 40 % less space per second of play. Compacted after.
+    r#"
+    CREATE TABLE samples_new (
+        session_id        INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        t_ms              INTEGER NOT NULL,
+        fps               REAL,
+        displayed_fps     REAL,
+        frame_p50_ms      REAL,
+        frame_p99_ms      REAL,
+        frame_max_ms      REAL,
+        cpu_pct           INTEGER,
+        cpu_max_core_pct  INTEGER,
+        gpu_pct           INTEGER,
+        gpu_clock_mhz     INTEGER,
+        gpu_mem_clock_mhz INTEGER,
+        gpu_temp_c        INTEGER,
+        gpu_power_w       INTEGER,
+        vram_used_mb      INTEGER,
+        ram_used_mb       INTEGER,
+        process_ram_mb    INTEGER,
+        pid               INTEGER,
+        frames            INTEGER,
+        cpu_busy_ms       REAL,
+        gpu_time_ms       REAL,
+        stutters          INTEGER,
+        process_cpu_pct   INTEGER,
+        gpu_fan_pct       INTEGER,
+        gpu_throttle      INTEGER,
+        loading           INTEGER,
+        cpu_temp_c        INTEGER,
+        gpu_busy_ms       REAL,
+        process_read_mbps REAL,
+        generated         INTEGER,
+        PRIMARY KEY (session_id, t_ms)
+    ) WITHOUT ROWID;
+    INSERT INTO samples_new
+    SELECT session_id, t_ms, fps, displayed_fps, frame_p50_ms, frame_p99_ms, frame_max_ms,
+           ROUND(cpu_pct), ROUND(cpu_max_core_pct), gpu_pct, gpu_clock_mhz, gpu_mem_clock_mhz,
+           gpu_temp_c, ROUND(gpu_power_w), ROUND(vram_used_mb), ROUND(ram_used_mb), ROUND(process_ram_mb),
+           pid, frames, cpu_busy_ms, gpu_time_ms, stutters, ROUND(process_cpu_pct), gpu_fan_pct,
+           gpu_throttle, loading, ROUND(cpu_temp_c), gpu_busy_ms, process_read_mbps, generated
+    FROM samples;
+    DROP TABLE samples;
+    ALTER TABLE samples_new RENAME TO samples;
+    -- The GPU's own memory, for "VRAM nearly full" on the session page.
+    ALTER TABLE sessions ADD COLUMN vram_total_mb INTEGER;
+    "#,
 ];
 
 const LOADING_MIGRATION: i64 = 7;
 const OFF_SCREEN_MIGRATION: i64 = 10;
 const IDLE_MIGRATION: i64 = 14;
+/// Rewrites most of the samples table: the file is compacted afterwards.
+const WHOLE_READINGS_MIGRATION: i64 = 15;
 
 /// Repairs sessions recorded by 1.0.0:
 /// - A "frame" over a second long in a second whose previous second was
@@ -392,7 +444,11 @@ pub fn open(path: &Path) -> Result<Connection, String> {
     let mut conn = Connection::open(path)
         .map_err(|e| format!("Could not open the database {}: {e}", path.display()))?;
     configure(&conn)?;
+    let before = schema_version(&conn)?;
     migrate(&mut conn)?;
+    if before > 0 && before < WHOLE_READINGS_MIGRATION {
+        crate::retention::compact(&conn);
+    }
     Ok(conn)
 }
 
@@ -445,6 +501,42 @@ fn migrate(conn: &mut Connection) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whole_readings_are_stored_as_integers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_FILE);
+        {
+            // A database one migration behind, with readings saved with decimals.
+            let mut conn = Connection::open(&path).unwrap();
+            configure(&conn).unwrap();
+            for (i, sql) in MIGRATIONS.iter().enumerate().take(WHOLE_READINGS_MIGRATION as usize - 1) {
+                let tx = conn.transaction().unwrap();
+                tx.execute_batch(sql).unwrap();
+                tx.pragma_update(None, "user_version", i as i64 + 1).unwrap();
+                tx.commit().unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO games (id, name, store, created_at) VALUES (1, 'G', 'steam', 0);
+                 INSERT INTO sessions (id, game_id, started_at) VALUES (1, 1, 0);
+                 INSERT INTO samples (session_id, t_ms, fps, ram_used_mb, cpu_temp_c, gpu_pct, process_read_mbps)
+                 VALUES (1, 0, 59.94, 11247.6, 61.4, 97.5, 0.3);",
+            )
+            .unwrap();
+        }
+        let conn = open(&path).unwrap();
+        let row: (String, i64, String, i64, String, f64, f64) = conn
+            .query_row(
+                "SELECT typeof(ram_used_mb), ram_used_mb, typeof(cpu_temp_c), cpu_temp_c, typeof(gpu_pct), gpu_pct, fps FROM samples",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("integer".into(), 11248, "integer".into(), 61, "real".into(), 97.5, 59.94));
+        // Readers ask for f64: an integer reads back as one.
+        let ram: f64 = conn.query_row("SELECT ram_used_mb FROM samples", [], |r| r.get(0)).unwrap();
+        assert_eq!(ram, 11248.0);
+    }
 
     #[test]
     fn fresh_database_reaches_latest_version() {

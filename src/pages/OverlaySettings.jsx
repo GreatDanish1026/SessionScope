@@ -1,14 +1,20 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useContext, useId, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Keyboard } from "lucide-react";
 
 import OverlayPanel, { sampleData } from "../overlay/OverlayPanel";
 import { setOverlaySettings } from "../services/app";
 
-function Toggle({ checked, onChange }) {
+/** The row a control sits in: its title names the control for screen readers. */
+const RowLabel = createContext(null);
+
+function Toggle({ checked, onChange, label }) {
+  const row = useContext(RowLabel);
   return (
     <button
       role="switch"
       aria-checked={checked}
+      aria-label={label}
+      aria-labelledby={label ? undefined : row ?? undefined}
       onClick={() => onChange(!checked)}
       className="relative h-6 w-11 shrink-0 rounded-full transition-colors"
       style={{ background: checked ? "var(--color-accent)" : "var(--color-axis)" }}
@@ -124,13 +130,20 @@ export function HotkeyField({ value, onChange }) {
 }
 
 function Row({ title, detail, children }) {
+  const id = useId();
   return (
-    <div className="flex items-center gap-6 border-t border-[var(--color-hairline)] py-4 first:border-t-0 first:pt-0 last:pb-0">
+    <div
+      role="group"
+      aria-labelledby={id}
+      className="flex items-center gap-6 border-t border-[var(--color-hairline)] py-4 first:border-t-0 first:pt-0 last:pb-0"
+    >
       <div className="min-w-0 flex-1">
-        <div className="text-sm font-medium">{title}</div>
+        <div id={id} className="text-sm font-medium">
+          {title}
+        </div>
         {detail && <div className="mt-0.5 text-xs text-[var(--color-ink-3)]">{detail}</div>}
       </div>
-      {children}
+      <RowLabel.Provider value={id}>{children}</RowLabel.Provider>
     </div>
   );
 }
@@ -262,6 +275,7 @@ export default function OverlaySettings({ view, onChanged }) {
         <Row title="Backdrop" detail="0% keeps the overlay fully transparent; raise it for a dark panel behind the numbers.">
           <div className="flex items-center gap-3">
             <input
+              aria-label="Backdrop opacity"
               type="range"
               min="0"
               max="100"

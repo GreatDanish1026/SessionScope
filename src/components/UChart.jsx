@@ -179,5 +179,5 @@ export default function UChart({ x, series, height = 150, syncKey, yRange, unit 
     };
   }, [x, series, height, syncKey, yRange, unit, showXAxis, shade, marks, log]);
 
-  return <div ref={box} className="uchart w-full" />;
+  return <div ref={box} className="uchart w-full min-w-0 overflow-hidden" />;
 }

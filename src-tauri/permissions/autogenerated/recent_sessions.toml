@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recent-sessions"
+description = "Enables the recent_sessions command without any pre-configured scope."
+commands.allow = ["recent_sessions"]
+
+[[permission]]
+identifier = "deny-recent-sessions"
+description = "Denies the recent_sessions command without any pre-configured scope."
+commands.deny = ["recent_sessions"]

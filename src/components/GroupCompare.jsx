@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { fgDelayMs } from "../lib/fgDelay";
 import { ArrowRight, GitCompare } from "lucide-react";
 
 import { formatDuration } from "../lib/format";
@@ -49,11 +50,12 @@ function defaults(options) {
   return [null, null];
 }
 
-function GroupSelect({ value, options, onChange, color }) {
+function GroupSelect({ value, options, onChange, color, label }) {
   return (
     <div className="flex min-w-0 flex-1 items-center gap-2">
       <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: color }} />
       <select
+        aria-label={label}
         value={value ? keyId(value) : ""}
         onChange={(e) => onChange(options.find((o) => keyId(o.key) === e.target.value)?.key ?? null)}
         className="min-w-0 flex-1 rounded-lg bg-[var(--color-raised)] px-3 py-2 text-sm outline-none"
@@ -124,7 +126,11 @@ export default function GroupCompare({ gameId }) {
         ["Play time with frame data", result.a.gameplayMs, result.b.gameplayMs, "time", ""],
         ["Average FPS", result.a.avgFps, result.b.avgFps, true, " fps"],
         ...(result.a.renderedFps != null || result.b.renderedFps != null
-          ? [["Rendered by the game", result.a.renderedFps ?? result.a.avgFps, result.b.renderedFps ?? result.b.avgFps, true, " fps"]]
+          ? [
+              ["Rendered by the game", result.a.renderedFps ?? result.a.avgFps, result.b.renderedFps ?? result.b.avgFps, true, " fps"],
+              // Held back for frame generation (0 without it): the least delay it adds.
+              ["Delay from frame generation", fgDelayMs(result.a.avgFps, result.a.renderedFps) ?? 0, fgDelayMs(result.b.avgFps, result.b.renderedFps) ?? 0, false, " ms", 1],
+            ]
           : []),
         ["1% low", result.a.low1pctFps, result.b.low1pctFps, true, " fps"],
         ["0.1% low", result.a.low01pctFps, result.b.low01pctFps, true, " fps"],
@@ -158,9 +164,9 @@ export default function GroupCompare({ gameId }) {
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-3">
-            <GroupSelect value={a} options={options} onChange={setA} color="var(--color-series-4)" />
+            <GroupSelect label="Before group" value={a} options={options} onChange={setA} color="var(--color-series-4)" />
             <ArrowRight size={16} className="shrink-0 text-[var(--color-ink-3)]" />
-            <GroupSelect value={b} options={options} onChange={setB} color="var(--metric-fps)" />
+            <GroupSelect label="After group" value={b} options={options} onChange={setB} color="var(--metric-fps)" />
           </div>
           {error && <div className="mt-3 text-sm text-[var(--color-critical)]">{error}</div>}
           {same && <div className="mt-3 text-xs text-[var(--color-ink-3)]">Both sides are the same group: pick another one.</div>}

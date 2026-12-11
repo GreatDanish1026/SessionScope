@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { createContext, useContext, useId, useEffect, useState } from "react";
 import { AlertTriangle, ArrowUpCircle, Sparkles, BellRing, CheckCircle2, Database, ExternalLink, FileText, FolderOpen, Code, Loader2, MonitorUp, Pause, Play, ShieldCheck, Thermometer } from "lucide-react";
 
 import { formatWhen } from "../lib/format";
@@ -24,11 +24,17 @@ import OverlaySettings from "./OverlaySettings";
 import WhatsNew from "../components/WhatsNew";
 import { installUpdate } from "../services/updates";
 
-export function Toggle({ checked, onChange, disabled }) {
+/** The row a control sits in: its title names the control for screen readers. */
+const RowLabel = createContext(null);
+
+export function Toggle({ checked, onChange, disabled, label }) {
+  const row = useContext(RowLabel);
   return (
     <button
       role="switch"
       aria-checked={checked}
+      aria-label={label}
+      aria-labelledby={label ? undefined : row ?? undefined}
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className="relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-40"
@@ -43,13 +49,20 @@ export function Toggle({ checked, onChange, disabled }) {
 }
 
 export function Row({ title, detail, children }) {
+  const id = useId();
   return (
-    <div className="flex items-center gap-6 border-t border-[var(--color-hairline)] py-4 first:border-t-0 first:pt-0 last:pb-0">
+    <div
+      role="group"
+      aria-labelledby={id}
+      className="flex items-center gap-6 border-t border-[var(--color-hairline)] py-4 first:border-t-0 first:pt-0 last:pb-0"
+    >
       <div className="min-w-0 flex-1">
-        <div className="text-sm font-medium">{title}</div>
+        <div id={id} className="text-sm font-medium">
+          {title}
+        </div>
         {detail && <div className="mt-0.5 text-xs text-[var(--color-ink-3)]">{detail}</div>}
       </div>
-      {children}
+      <RowLabel.Provider value={id}>{children}</RowLabel.Provider>
     </div>
   );
 }
@@ -253,8 +266,10 @@ const KEEP_OPTIONS = [
 ];
 
 function KeepSelect({ value, onChange, max }) {
+  const row = useContext(RowLabel);
   return (
     <select
+      aria-labelledby={row ?? undefined}
       value={value ?? ""}
       onChange={(e) => onChange(e.target.value === "" ? null : Number(e.target.value))}
       className="w-32 rounded-lg bg-[var(--color-raised)] px-3 py-2 text-sm outline-none"
@@ -272,6 +287,14 @@ function formatBytes(n) {
   if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`;
   if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(1)} MB`;
   return `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
+/// About how fast the database grows, from what it holds (most of it is the
+/// per-second timelines). Shown once there is an hour of play to go on.
+function growth(info) {
+  if (!(info.timelineHours >= 1)) return "";
+  const perHour = info.databaseBytes / info.timelineHours;
+  return ` · about ${formatBytes(perHour)} per hour played, ${formatBytes(perHour * 500)} for 500 hours`;
 }
 
 function DataSection({ settings, run }) {
@@ -294,7 +317,7 @@ function DataSection({ settings, run }) {
           info
             ? `${info.sessions.toLocaleString()} session${info.sessions === 1 ? "" : "s"}${
                 info.oldestSession ? ` since ${formatWhen(info.oldestSession)}` : ""
-              } · stored on this PC only`
+              } · stored on this PC only${growth(info)}`
             : "…"
         }
       >
@@ -341,15 +364,46 @@ const CREDITS = [
 ];
 
 /** The bold titles of changelog bullets ("- **Title:** text"), else the text. */
+/// The bold titles of a release's bullets ("- **Title:** text"); without
+/// any, the first sentence of plain text, markdown stripped.
 function headlines(body) {
-  const titles = [...body.matchAll(/^- \*\*([^*]+?):?\*\*/gm)].map((m) => m[1]);
-  return titles.length ? titles.join(" · ") : body;
+  const titles = [...body.matchAll(/^\s*- \*\*([^*]+?):?\*\*/gm)].map((m) => m[1].trim());
+  if (titles.length) return titles;
+  const plain = body.replace(/[*#`_]/g, "").replace(/^\s*- /gm, "").replace(/\s+/g, " ").trim();
+  const first = plain.match(/^.{1,160}?[.!?](\s|$)/)?.[0] ?? plain.slice(0, 160);
+  return first ? [first.trim() + (first.length < plain.length && !/[.!?]\s*$/.test(first) ? "…" : "")] : [];
+}
+
+const SHOWN_HEADLINES = 5;
+
+/// What an available update brings: its headlines as a short list and the
+/// full notes one click away.
+function UpdateNotes({ update, onOpen }) {
+  const items = headlines(update.body);
+  const shown = items.slice(0, SHOWN_HEADLINES);
+  const more = items.length - shown.length;
+  return (
+    <div className="mt-2">
+      <ul className="flex flex-col gap-1">
+        {shown.map((t) => (
+          <li key={t} className="flex items-baseline gap-2 text-xs text-[var(--color-ink-2)]">
+            <span className="h-1.5 w-1.5 shrink-0 translate-y-[-1px] rounded-full bg-[var(--color-accent)]" />
+            <span className="min-w-0">{t}</span>
+          </li>
+        ))}
+      </ul>
+      <button onClick={onOpen} className="mt-1.5 text-xs font-medium text-[var(--color-accent)] hover:underline">
+        {more > 0 ? `${more} more · read all notes` : "Read the full notes"}
+      </button>
+    </div>
+  );
 }
 
 function Updates({ updates, liveCount }) {
   const { update, checking, lastError, checkedAt, failed, checkNow } = updates;
   const [progress, setProgress] = useState(null);
   const [error, setError] = useState(null);
+  const [notesOpen, setNotesOpen] = useState(false);
   const installing = progress != null;
 
   async function install() {
@@ -379,10 +433,18 @@ function Updates({ updates, liveCount }) {
       <div className="min-w-0 flex-1">
         <div className="text-sm font-medium">Updates</div>
         <div className="mt-0.5 text-xs text-[var(--color-ink-3)]">{detail}</div>
-        {(error || (update?.body && !installing)) && (
-          <div className="mt-1 text-xs" style={{ color: error ? "var(--color-critical)" : "var(--color-ink-2)" }}>
-            {error || headlines(update.body)}
+        {error && (
+          <div className="mt-1 text-xs" style={{ color: "var(--color-critical)" }}>
+            {error}
           </div>
+        )}
+        {!error && update?.body && !installing && <UpdateNotes update={update} onOpen={() => setNotesOpen(true)} />}
+        {notesOpen && update?.body && (
+          <WhatsNew
+            whatsNew={{ version: update.version, notes: update.body }}
+            subtitle="Ready to install from here. Your sessions and settings are kept."
+            onClose={() => setNotesOpen(false)}
+          />
         )}
       </div>
       {update ? (

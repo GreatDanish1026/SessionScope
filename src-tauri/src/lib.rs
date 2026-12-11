@@ -348,7 +348,11 @@ fn set_session_notes(
 
 #[tauri::command]
 fn delete_session(app: tauri::AppHandle, state: tauri::State<'_, AppState>, session_id: i64) -> CmdResult<()> {
-    with_db(&state, |conn| retention::delete_session(conn, session_id))?;
+    with_db(&state, |conn| {
+        retention::delete_session(conn, session_id)?;
+        retention::compact_if_worth_it(conn);
+        Ok(())
+    })?;
     state.log.line(format!("Session {session_id} deleted"));
     let _ = app.emit("sessions-changed", ());
     Ok(())
@@ -373,6 +377,8 @@ struct DataInfo {
     sessions: i64,
     oldest_session: Option<i64>,
     data_dir: String,
+    /// Hours of play with per-second timelines (most of the file).
+    timeline_hours: f64,
 }
 
 #[tauri::command]
@@ -380,7 +386,13 @@ fn get_data_info(state: tauri::State<'_, AppState>) -> CmdResult<DataInfo> {
     let data_dir = state.data_dir.display().to_string();
     with_db(&state, |conn| {
         let (sessions, oldest_session) = retention::session_count_and_oldest(conn);
-        Ok(DataInfo { database_bytes: retention::database_bytes(conn), sessions, oldest_session, data_dir })
+        Ok(DataInfo {
+            database_bytes: retention::database_bytes(conn),
+            sessions,
+            oldest_session,
+            data_dir,
+            timeline_hours: retention::timeline_hours(conn),
+        })
     })
 }
 
@@ -725,13 +737,18 @@ fn toggle_overlay(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
-        // First: a second launch hands over to the running copy.
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+    let mut builder = tauri::Builder::default();
+    // First: a second launch hands over to the running copy. A debug build on
+    // its own data folder (SESSIONSCOPE_DATA_DIR) runs beside the installed
+    // copy for tests; release builds always hand over.
+    if !(cfg!(debug_assertions) && std::env::var_os("SESSIONSCOPE_DATA_DIR").is_some()) {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if !args.iter().any(|a| a == shell::MINIMIZED_ARG) {
                 shell::show_main(app);
             }
-        }))
+        }));
+    }
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -770,10 +787,12 @@ pub fn run() {
             // moved (the registered exe is gone). Another copy that still
             // exists, such as a test build, never takes the entry over.
             let autostart = shell::autostart::state();
-            if autostart.enabled && autostart.other_exe_missing && !cfg!(debug_assertions) {
-                if shell::autostart::set(true, autostart.minimized).is_ok() {
-                    log.line("Start with Windows updated to this copy of SessionScope");
-                }
+            if autostart.enabled
+                && autostart.other_exe_missing
+                && !cfg!(debug_assertions)
+                && shell::autostart::set(true, autostart.minimized).is_ok()
+            {
+                log.line("Start with Windows updated to this copy of SessionScope");
             }
             log.line(format!("Frame capture rights: {}", system::capture_rights()));
             if let Err(e) = notify::register(app.handle(), &data_dir) {

@@ -74,6 +74,7 @@ export default function Sessions({ games, onOpen }) {
             />
           </div>
           <select
+            aria-label="Show sessions of"
             value={gameId}
             onChange={(e) => setGameId(e.target.value)}
             className="rounded-lg bg-[var(--color-raised)] px-3 py-2 text-sm outline-none"
@@ -129,7 +130,7 @@ export default function Sessions({ games, onOpen }) {
                     <div className="text-xs text-[var(--color-ink-3)]">{s.endedAt ? "no frame data" : ""}</div>
                   )}
                 </div>
-                <div className="tabular w-16 text-right text-xs text-[var(--color-ink-2)]">
+                <div className="tabular w-24 text-right text-xs text-[var(--color-ink-2)] whitespace-nowrap">
                   {s.stutterCount != null ? `${num(s.stutterCount)} stutter${s.stutterCount === 1 ? "" : "s"}` : ""}
                 </div>
                 <div className="tabular w-16 text-right text-sm">{s.endedAt ? formatDuration(s.endedAt - s.startedAt) : "running"}</div>

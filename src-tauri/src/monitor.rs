@@ -215,6 +215,7 @@ struct GameCapture {
     hw: Option<(SystemReading, ProcessReading)>,
     /// GPU name last written to this session (it follows the GPU in use).
     gpu_recorded: Option<String>,
+    vram_total_recorded: bool,
     /// Next look at the game's loaded DLLs (setup), and what was logged.
     setup_at: Instant,
     setup_logged: Option<Vec<setup::Item>>,
@@ -236,6 +237,7 @@ impl GameCapture {
             pending_hw: Vec::new(),
             hw: None,
             gpu_recorded: None,
+            vram_total_recorded: false,
             setup_at: Instant::now() + SETUP_FIRST,
             setup_logged: None,
             last_flush: Instant::now(),
@@ -381,6 +383,14 @@ impl Worker {
                     if cap.gpu_recorded != hw.gpu && hw.gpu.is_some() {
                         games::set_session_hardware(&conn, *session_id, hw.gpu.as_deref(), hw.driver.as_deref(), hw.cpu.as_deref());
                         cap.gpu_recorded = hw.gpu.clone();
+                    }
+                    if !cap.vram_total_recorded {
+                        if let Some((system, _)) = &cap.hw {
+                            if let Some(total) = system.gpu.vram_total_mb {
+                                games::set_session_vram_total(&conn, *session_id, system.gpu_name.as_deref(), total);
+                                cap.vram_total_recorded = true;
+                            }
+                        }
                     }
                     // Upscaler and mod DLLs load late (after the menu), so look again now and then.
                     if Instant::now() >= cap.setup_at && !game.waiting_to_end {

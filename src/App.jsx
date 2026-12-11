@@ -136,7 +136,7 @@ export default function App() {
           }}
         />
       )}
-      <main ref={mainRef} className="flex-1 overflow-y-auto px-10 py-8">
+      <main ref={mainRef} className="min-w-0 flex-1 overflow-y-auto px-10 py-8">
         {page === "home" && <Home live={live} games={games} sessions={sessions} status={status} settings={settings} overlay={overlay} onOpenSession={openSession} onOpenSettings={() => setPage("settings")} />}
         {page === "games" && (
           <Games games={games} folders={folders} scanInfo={scanInfo} onChanged={refreshLibrary} onOpen={openGame} live={live} />
