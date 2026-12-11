@@ -177,6 +177,10 @@ const MIGRATIONS: &[&str] = &[
     ) WITHOUT ROWID;
     ALTER TABLE sessions ADD COLUMN setup_scanned INTEGER;
     "#,
+    // 13: data the game read per second (hitch causes: asset streaming)
+    r#"
+    ALTER TABLE samples ADD COLUMN process_read_mbps REAL;
+    "#,
 ];
 
 const LOADING_MIGRATION: i64 = 7;

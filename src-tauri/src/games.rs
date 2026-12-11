@@ -456,8 +456,8 @@ pub fn insert_hw_samples(conn: &Connection, session_id: i64, samples: &[crate::t
             .prepare_cached(
                 "INSERT INTO samples (session_id, t_ms, cpu_pct, cpu_max_core_pct, process_cpu_pct,
                      gpu_pct, gpu_clock_mhz, gpu_mem_clock_mhz, gpu_temp_c, gpu_power_w, gpu_fan_pct,
-                     gpu_throttle, vram_used_mb, ram_used_mb, process_ram_mb, cpu_temp_c)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                     gpu_throttle, vram_used_mb, ram_used_mb, process_ram_mb, cpu_temp_c, process_read_mbps)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
                  ON CONFLICT(session_id, t_ms) DO UPDATE SET
                      cpu_pct = excluded.cpu_pct, cpu_max_core_pct = excluded.cpu_max_core_pct,
                      process_cpu_pct = excluded.process_cpu_pct, gpu_pct = excluded.gpu_pct,
@@ -465,7 +465,8 @@ pub fn insert_hw_samples(conn: &Connection, session_id: i64, samples: &[crate::t
                      gpu_temp_c = excluded.gpu_temp_c, gpu_power_w = excluded.gpu_power_w,
                      gpu_fan_pct = excluded.gpu_fan_pct, gpu_throttle = excluded.gpu_throttle,
                      vram_used_mb = excluded.vram_used_mb, ram_used_mb = excluded.ram_used_mb,
-                     process_ram_mb = excluded.process_ram_mb, cpu_temp_c = excluded.cpu_temp_c",
+                     process_ram_mb = excluded.process_ram_mb, cpu_temp_c = excluded.cpu_temp_c,
+                     process_read_mbps = excluded.process_read_mbps",
             )
             .map_err(sql_err("Could not save telemetry"))?;
         for s in samples {
@@ -486,7 +487,8 @@ pub fn insert_hw_samples(conn: &Connection, session_id: i64, samples: &[crate::t
                 gpu.vram_used_mb,
                 sys.ram_used_mb,
                 p.ram_mb,
-                sys.cpu_temp_c
+                sys.cpu_temp_c,
+                p.read_mb_s
             ])
             .map_err(sql_err("Could not save telemetry"))?;
         }
@@ -1060,7 +1062,7 @@ mod tests {
                 gpu: GpuReading { pct: Some(gpu), temp_c: Some(temp), ..Default::default() },
                 ..Default::default()
             },
-            process: ProcessReading { cpu_pct: Some(10.0), ram_mb: Some(3000.0 + t as f64) },
+            process: ProcessReading { cpu_pct: Some(10.0), ram_mb: Some(3000.0 + t as f64), read_mb_s: Some(2.0) },
         };
         insert_hw_samples(&conn, sid, &[hw(0, 90.0, 60.0), hw(1000, 98.0, 70.0)]).unwrap();
         let frame = crate::framestats::SecondSample {

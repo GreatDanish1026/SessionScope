@@ -79,6 +79,15 @@ mod imp {
         (ok != 0).then_some(counters.WorkingSetSize as u64)
     }
 
+    /// Bytes the process has read (files from disk or the file cache,
+    /// pipes, devices) since it started.
+    pub fn read_bytes(pid: u32) -> Option<u64> {
+        use windows_sys::Win32::System::Threading::{GetProcessIoCounters, IO_COUNTERS};
+        let handle = open(pid)?;
+        let mut io: IO_COUNTERS = unsafe { std::mem::zeroed() };
+        (unsafe { GetProcessIoCounters(handle.0, &mut io) } != 0).then_some(io.ReadTransferCount)
+    }
+
     /// Kernel + user CPU time in 100 ns units.
     pub fn cpu_time(pid: u32) -> Option<u64> {
         let handle = open(pid)?;
@@ -91,7 +100,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{cpu_time, image_path, snapshot, working_set};
+pub use imp::{cpu_time, image_path, read_bytes, snapshot, working_set};
 
 #[cfg(not(windows))]
 pub fn snapshot() -> Vec<ProcEntry> {
@@ -107,5 +116,9 @@ pub fn working_set(_pid: u32) -> Option<u64> {
 }
 #[cfg(not(windows))]
 pub fn cpu_time(_pid: u32) -> Option<u64> {
+    None
+}
+#[cfg(not(windows))]
+pub fn read_bytes(_pid: u32) -> Option<u64> {
     None
 }

@@ -59,6 +59,7 @@ Uninstall from Windows Settings → Apps. The uninstaller asks whether to delete
 - Compare with another session of the same game, and add notes and tags (e.g. "DLSS Quality", "new driver").
 - Before and after on the game page: sessions with a tag against those without, or one game version, Steam build or driver against another, with the group's own lows, stutters per hour and limit.
 - Each session records the game's version (and Steam build) next to the GPU driver version, so a change can be traced to a game or driver update.
+- Worst hitches: stutters within 3 s of each other form one hitch; the session page lists the ten with the most stutters, with their times, slowest frame and whether the game was reading data around them (asset streaming) or not (shader compiling, the game's own work). The timeline has a chart of the data the game read per second (from Windows' per-process I/O counters: disk or file cache).
 - Each session also lists the upscalers, frame generation and mods the game loaded (DLSS / Frame Generation / Ray Reconstruction, FSR, XeSS, ReShade and its add-ons, RenoDX, REFramework, UE4SS, OptiScaler, Special K, ASI mods) with their versions, read from the DLLs in the game's process. Before and after can split sessions by them. Games whose process Windows won't let SessionScope read (some anti-cheat) record nothing.
 - Loading screens and menus are detected and left out of the lows, stutters and average.
 - Export one session or all of them as CSV (per second) or JSON (per second plus the frame-time histogram).

@@ -50,6 +50,8 @@ pub struct ProcessReading {
     /// Share of the whole CPU (100 = every core busy).
     pub cpu_pct: Option<f64>,
     pub ram_mb: Option<f64>,
+    /// Data the game read, MB per second (disk or file cache).
+    pub read_mb_s: Option<f64>,
 }
 
 /// One second of hardware readings for a session.
@@ -99,7 +101,7 @@ pub struct Telemetry {
     game_luid_pids: Vec<u32>,
     choice: Option<GpuChoice>,
     cores: cpu::Cores,
-    processes: std::collections::HashMap<u32, (u64, Instant)>,
+    processes: std::collections::HashMap<u32, ProcessCounters>,
     logical_cpus: usize,
     sensors: crate::sensors::Reader,
 }
@@ -243,22 +245,30 @@ impl Telemetry {
     /// for a pid only records the starting point.
     pub fn process(&mut self, pid: u32) -> ProcessReading {
         let now = Instant::now();
-        let cpu_pct = procs::cpu_time(pid).and_then(|time| {
-            let previous = self.processes.insert(pid, (time, now));
-            let (before, at) = previous?;
-            let wall = now.duration_since(at).as_secs_f64();
-            (wall > 0.2).then(|| {
-                let busy = time.saturating_sub(before) as f64 / 1e7;
-                (busy / wall / self.logical_cpus as f64 * 100.0).clamp(0.0, 100.0)
-            })
-        });
-        ProcessReading { cpu_pct, ram_mb: procs::working_set(pid).map(|b| b as f64 / 1_048_576.0) }
+        let current = ProcessCounters { cpu: procs::cpu_time(pid), read: procs::read_bytes(pid), at: now };
+        let previous = self.processes.insert(pid, current);
+        let wall = previous.map(|p| now.duration_since(p.at).as_secs_f64()).filter(|w| *w > 0.2);
+        let rate = |before: Option<u64>, after: Option<u64>| -> Option<(u64, f64)> {
+            Some((after?.saturating_sub(before?), wall?))
+        };
+        let cpu_pct = rate(previous.and_then(|p| p.cpu), current.cpu)
+            .map(|(busy, wall)| (busy as f64 / 1e7 / wall / self.logical_cpus as f64 * 100.0).clamp(0.0, 100.0));
+        let read_mb_s = rate(previous.and_then(|p| p.read), current.read).map(|(bytes, wall)| bytes as f64 / 1_048_576.0 / wall);
+        ProcessReading { cpu_pct, ram_mb: procs::working_set(pid).map(|b| b as f64 / 1_048_576.0), read_mb_s }
     }
 
     /// Drops pids that are no longer watched.
     pub fn retain_processes(&mut self, pids: &[u32]) {
         self.processes.retain(|pid, _| pids.contains(pid));
     }
+}
+
+/// A watched process's counters at one reading.
+#[derive(Debug, Clone, Copy)]
+struct ProcessCounters {
+    cpu: Option<u64>,
+    read: Option<u64>,
+    at: Instant,
 }
 
 /// A GPU and where SessionScope reads it from.
@@ -737,6 +747,11 @@ mod real_totals {
         let _ = t.system(&[]);
         std::thread::sleep(std::time::Duration::from_millis(1200));
         let r = t.system(&[]);
+        let pid = std::process::id();
+        let _ = t.process(pid);
+        let _ = std::fs::read(std::env::current_exe().unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        println!("this test's reads: {:?} MB/s", t.process(pid).read_mb_s);
         println!(
             "GPU {:?} ({:?}): VRAM {:?} / {:?} MB; RAM {:?} / {:?} MB",
             r.gpu_name, r.gpu_source, r.gpu.vram_used_mb, r.gpu.vram_total_mb, r.ram_used_mb, r.ram_total_mb

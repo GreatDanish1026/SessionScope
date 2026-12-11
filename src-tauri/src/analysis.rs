@@ -92,6 +92,8 @@ pub struct Samples {
     pub cpu_busy_ms: Vec<Option<f64>>,
     pub gpu_time_ms: Vec<Option<f64>>,
     pub gpu_busy_ms: Vec<Option<f64>>,
+    /// Data the game read, MB/s (None in sessions from before 1.2.0).
+    pub process_read_mbps: Vec<Option<f64>>,
     /// Loading / not gameplay: shaded on the timeline, left out of the stats.
     pub loading: Vec<bool>,
     /// Per-second limit class (see `classify`), None while not rendering.
@@ -137,6 +139,84 @@ pub struct SessionDetail {
     pub verdict: Verdict,
     /// Other sessions of the same game with frame data, newest first.
     pub siblings: Vec<Sibling>,
+    /// The worst hitch clusters, worst first (at most `MAX_HITCHES`).
+    pub hitches: Vec<Hitch>,
+    /// How many clusters the session had in all.
+    pub hitch_total: usize,
+}
+
+/// Stutter seconds this close together are one hitch cluster.
+const HITCH_MERGE_S: f64 = 3.0;
+const MAX_HITCHES: usize = 10;
+
+/// A run of stuttering seconds, and what the game was doing around it.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Hitch {
+    /// Seconds from the session start: first and last stuttering second.
+    pub start_s: f64,
+    pub end_s: f64,
+    pub stutters: i64,
+    pub worst_ms: f64,
+    /// Median frame time in those seconds (the usual pace).
+    pub usual_ms: Option<f64>,
+    /// Most the game read in a second around the hitch, and its usual rate.
+    pub read_peak_mbps: Option<f64>,
+    pub read_usual_mbps: Option<f64>,
+    /// "reads": the game was loading data (asset streaming); "quiet": no
+    /// extra reads (shader compiling, the game's own work); None: unknown.
+    pub cause: Option<&'static str>,
+}
+
+fn median(mut values: Vec<f64>) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(f64::total_cmp);
+    Some(values[values.len() / 2])
+}
+
+/// Groups stuttering gameplay seconds into clusters and ranks them by how
+/// many stutters they held, then by their slowest frame.
+pub fn hitches(s: &Samples) -> (Vec<Hitch>, usize) {
+    let n = s.t.len();
+    let stuttering: Vec<usize> = (0..n).filter(|&i| s.stutters[i].unwrap_or(0) > 0 && !s.loading[i]).collect();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for i in stuttering {
+        match groups.last_mut() {
+            Some(g) if s.t[i] - s.t[*g.last().unwrap()] <= HITCH_MERGE_S => g.push(i),
+            _ => groups.push(vec![i]),
+        }
+    }
+    let usual_reads = median((0..n).filter(|&i| !s.loading[i]).filter_map(|i| s.process_read_mbps.get(i).copied().flatten()).collect());
+    let mut out: Vec<Hitch> = groups
+        .iter()
+        .map(|g| {
+            let (start_s, end_s) = (s.t[g[0]], s.t[*g.last().unwrap()]);
+            // Reads from 2 s before to 1 s after: streaming starts before the hitch.
+            let window = (0..n).filter(|&i| s.t[i] >= start_s - 2.0 && s.t[i] <= end_s + 1.0);
+            let read_peak = window.filter_map(|i| s.process_read_mbps.get(i).copied().flatten()).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
+            let cause = match (read_peak, usual_reads) {
+                (Some(peak), Some(usual)) if peak >= 10.0 && peak >= usual * 3.0 && peak >= usual + 10.0 => Some("reads"),
+                (Some(_), Some(_)) => Some("quiet"),
+                _ => None,
+            };
+            Hitch {
+                start_s,
+                end_s,
+                stutters: g.iter().map(|&i| s.stutters[i].unwrap_or(0)).sum(),
+                worst_ms: g.iter().filter_map(|&i| s.frame_max_ms[i]).fold(0.0, f64::max),
+                usual_ms: median(g.iter().filter_map(|&i| s.frame_p50_ms[i]).collect()),
+                read_peak_mbps: read_peak,
+                read_usual_mbps: usual_reads,
+                cause,
+            }
+        })
+        .collect();
+    let total = out.len();
+    out.sort_by(|a, b| b.stutters.cmp(&a.stutters).then(b.worst_ms.total_cmp(&a.worst_ms)));
+    out.truncate(MAX_HITCHES);
+    (out, total)
 }
 
 /// One second of a session, as `classify` needs it.
@@ -329,7 +409,7 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
                 "SELECT t_ms, fps, displayed_fps, frame_p50_ms, frame_p99_ms, frame_max_ms, stutters,
                         cpu_pct, cpu_max_core_pct, process_cpu_pct, gpu_pct, gpu_clock_mhz, gpu_temp_c,
                         gpu_power_w, vram_used_mb, ram_used_mb, process_ram_mb, cpu_busy_ms, gpu_time_ms,
-                        COALESCE(loading, 0), cpu_temp_c, gpu_busy_ms
+                        COALESCE(loading, 0), cpu_temp_c, gpu_busy_ms, process_read_mbps
                  FROM samples WHERE session_id = ?1 ORDER BY t_ms",
             )
             .map_err(sql_err("Could not read samples"))?;
@@ -358,6 +438,7 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
             s.loading.push(r.get::<_, i64>(19).unwrap_or(0) != 0);
             s.cpu_temp_c.push(r.get(20).ok().flatten());
             s.gpu_busy_ms.push(r.get(21).ok().flatten());
+            s.process_read_mbps.push(r.get(22).ok().flatten());
         }
     }
     let cap_fps = find_cap((0..samples.t.len()).filter(|i| !samples.loading[*i]).filter_map(|i| samples.fps[i]));
@@ -408,7 +489,8 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
         rows.flatten().collect()
     };
 
-    Ok(SessionDetail { session, samples, histogram, verdict, siblings })
+    let (hitches, hitch_total) = hitches(&samples);
+    Ok(SessionDetail { session, samples, histogram, verdict, siblings, hitches, hitch_total })
 }
 
 pub fn set_notes(conn: &Connection, session_id: i64, notes: &str, tags: &[String]) -> Result<(), String> {
@@ -448,6 +530,50 @@ mod tests {
 
     fn sec(fps: f64, frame: f64, gpu: Option<f64>, gpu_busy: Option<f64>, cpu_busy: Option<f64>, core: Option<f64>) -> Second {
         Second { fps: Some(fps), frame_ms: Some(frame), gpu_pct: gpu, gpu_busy_ms: gpu_busy, cpu_busy_ms: cpu_busy, busiest_core_pct: core, cap_fps: None }
+    }
+
+    #[test]
+    fn hitches_cluster_and_name_their_cause() {
+        // 60 s at 8 ms; the game reads ~5 MB/s.
+        let mut s = Samples::default();
+        for i in 0..60 {
+            s.t.push(i as f64);
+            s.stutters.push(Some(0));
+            s.frame_max_ms.push(Some(12.0));
+            s.frame_p50_ms.push(Some(8.0));
+            s.loading.push(false);
+            s.process_read_mbps.push(Some(5.0));
+        }
+        let hitch = |s: &mut Samples, i: usize, n: i64, worst: f64| {
+            s.stutters[i] = Some(n);
+            s.frame_max_ms[i] = Some(worst);
+        };
+        // Cluster A: seconds 10, 12, 13 (gaps <= 3 s), 5 stutters, with a read burst at 9.
+        hitch(&mut s, 10, 2, 80.0);
+        hitch(&mut s, 12, 1, 40.0);
+        hitch(&mut s, 13, 2, 120.0);
+        s.process_read_mbps[9] = Some(240.0);
+        // Cluster B: second 30, one stutter, no extra reads.
+        hitch(&mut s, 30, 1, 300.0);
+        // Cluster C: second 45, two stutters while loading: left out.
+        hitch(&mut s, 45, 2, 500.0);
+        s.loading[45] = true;
+
+        let (list, total) = hitches(&s);
+        assert_eq!(total, 2);
+        assert_eq!((list[0].start_s, list[0].end_s, list[0].stutters, list[0].worst_ms), (10.0, 13.0, 5, 120.0));
+        assert_eq!(list[0].cause, Some("reads"));
+        assert_eq!(list[0].read_peak_mbps, Some(240.0));
+        assert_eq!(list[0].usual_ms, Some(8.0));
+        assert_eq!((list[1].start_s, list[1].cause), (30.0, Some("quiet")));
+        // Sessions from before 1.2.0 have no read data: cause unknown.
+        s.process_read_mbps = vec![None; 60];
+        assert_eq!(hitches(&s).0[0].cause, None);
+        // A 6 s gap makes two clusters.
+        s.stutters[12] = Some(0);
+        s.stutters[13] = Some(0);
+        hitch(&mut s, 17, 1, 50.0);
+        assert_eq!(hitches(&s).1, 3);
     }
 
     #[test]

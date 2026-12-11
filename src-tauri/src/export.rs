@@ -115,7 +115,7 @@ const SAMPLES_SQL: &str = "
     SELECT ROUND(t_ms / 1000.0, 1) AS t_s, ROUND(fps, 2) AS fps, ROUND(displayed_fps, 2) AS displayed_fps, ROUND(frame_p50_ms, 2) AS frame_p50_ms, ROUND(frame_p99_ms, 2) AS frame_p99_ms, ROUND(frame_max_ms, 2) AS frame_max_ms,
            frames, stutters, COALESCE(loading, 0) AS loading, ROUND(cpu_busy_ms, 2) AS cpu_busy_ms, ROUND(gpu_time_ms, 2) AS gpu_time_ms, ROUND(gpu_busy_ms, 2) AS gpu_busy_ms,
            ROUND(cpu_pct, 1) AS cpu_pct, ROUND(cpu_max_core_pct, 1) AS cpu_max_core_pct, ROUND(process_cpu_pct, 1) AS process_cpu_pct, ROUND(gpu_pct, 1) AS gpu_pct, ROUND(gpu_clock_mhz) AS gpu_clock_mhz, ROUND(gpu_mem_clock_mhz) AS gpu_mem_clock_mhz,
-           ROUND(gpu_temp_c, 1) AS gpu_temp_c, ROUND(gpu_power_w, 1) AS gpu_power_w, ROUND(gpu_fan_pct, 1) AS gpu_fan_pct, gpu_throttle, ROUND(vram_used_mb) AS vram_used_mb, ROUND(ram_used_mb) AS ram_used_mb, ROUND(process_ram_mb) AS process_ram_mb, ROUND(cpu_temp_c, 1) AS cpu_temp_c
+           ROUND(gpu_temp_c, 1) AS gpu_temp_c, ROUND(gpu_power_w, 1) AS gpu_power_w, ROUND(gpu_fan_pct, 1) AS gpu_fan_pct, gpu_throttle, ROUND(vram_used_mb) AS vram_used_mb, ROUND(ram_used_mb) AS ram_used_mb, ROUND(process_ram_mb) AS process_ram_mb, ROUND(cpu_temp_c, 1) AS cpu_temp_c, ROUND(process_read_mbps, 1) AS process_read_mb_s
     FROM samples WHERE session_id = ?1 ORDER BY t_ms";
 
 /// One session. CSV: one row per second. JSON: summary, seconds and the

@@ -218,6 +218,9 @@ function Timeline({ detail, compare }) {
         { label: "VRAM", color: "var(--metric-vram)", values: a(s.vramUsedMb.map((v) => (v == null ? null : v / 1024))), unit: "GB", digits: 1 },
         { label: "RAM", color: "var(--metric-ram)", values: a(s.ramUsedMb.map((v) => (v == null ? null : v / 1024))), unit: "GB", digits: 1 },
       ],
+      reads: (s.processReadMbps ?? []).some((v) => v != null)
+        ? [{ label: "Data read", color: "var(--metric-reads)", values: a(s.processReadMbps), unit: "MB/s", digits: 1, fill: true }]
+        : null,
       stutterCount: stutterMarks.filter((v) => v != null).length,
     };
   }, [s, compare, detail.session.framesGenerated]);
@@ -264,6 +267,11 @@ function Timeline({ detail, compare }) {
       <ChartBlock title={model.temp.length > 1 ? "Temperature (°C)" : "GPU temperature (°C)"}>
         <UChart x={model.xs} series={model.temp} syncKey="session" height={110} shade={model.loading} />
       </ChartBlock>
+      {model.reads && (
+        <ChartBlock title="Data read by the game (MB/s)" note="Disk or file cache; bursts at a stutter point to asset streaming">
+          <UChart x={model.xs} series={model.reads} syncKey="session" height={110} shade={model.loading} />
+        </ChartBlock>
+      )}
       <ChartBlock title="Memory (GB)">
         <UChart x={model.xs} series={model.memory} syncKey="session" height={110} showXAxis shade={model.loading} />
       </ChartBlock>
@@ -271,40 +279,82 @@ function Timeline({ detail, compare }) {
   );
 }
 
-function WorstMoments({ samples }) {
-  const rows = samples.t
-    .map((t, i) => ({ t, max: samples.frameMaxMs[i], stutters: samples.stutters[i], p50: samples.frameP50Ms[i], loading: samples.loading[i] }))
-    .filter((r) => r.stutters > 0 && !r.loading)
-    .sort((a, b) => b.max - a.max)
-    .slice(0, 8);
+const CAUSES = {
+  reads: { label: "Reading data", hint: "asset streaming", color: "var(--metric-reads)" },
+  quiet: { label: "No extra reads", hint: "shader compiling or the game's own work", color: "var(--color-ink-3)" },
+};
+
+/** The worst runs of stuttering seconds, with what the game was reading. */
+function Hitches({ detail }) {
+  const rows = detail.hitches ?? [];
   if (!rows.length) return null;
+  const worst = Math.max(...rows.map((r) => r.stutters));
+  const more = detail.hitchTotal - rows.length;
+  const reads = rows.some((r) => r.cause);
+  const heads = ["At", "", "Stutters", "Slowest frame", "Usual", ...(reads ? ["Data read around it"] : [])];
   return (
     <section className="card px-6 py-5">
-      <h2 className="mb-1 text-sm font-semibold">Worst stutters</h2>
+      <h2 className="mb-1 text-sm font-semibold">Worst hitches</h2>
       <p className="mb-3 text-xs text-[var(--color-ink-3)]">
-        Seconds with a frame over 2.5× the usual frame time and at least 10 ms slower. Loading screens are left out.
+        Stutters close together (within 3 s) form one hitch; the ones with the most stutters come first. Loading screens are
+        left out.{" "}
+        {reads
+          ? "A burst of data read just before or during a hitch points to asset streaming; none points to shader compiling or the game's own work."
+          : "Sessions from SessionScope 1.2.0 on also show whether the game was reading data at each hitch."}
       </p>
-      <div className="grid grid-cols-[6rem_1fr_7rem_6rem] gap-x-4 text-sm">
-        <span className="pb-2 text-xs text-[var(--color-ink-3)]">At</span>
-        <span className="pb-2 text-xs text-[var(--color-ink-3)]" />
-        <span className="pb-2 text-right text-xs text-[var(--color-ink-3)]">Slowest frame</span>
-        <span className="pb-2 text-right text-xs text-[var(--color-ink-3)]">Usual</span>
-        {rows.map((r) => (
-          <div key={r.t} className="contents">
-            <span className="tabular border-t border-[var(--color-hairline)] py-2">{formatClock(r.t)}</span>
-            <span className="flex items-center border-t border-[var(--color-hairline)] py-2">
-              <span
-                className="h-1.5 rounded-full"
-                style={{ width: `${Math.min(100, (r.max / rows[0].max) * 100)}%`, background: "var(--color-series-8)" }}
-              />
-            </span>
-            <span className="tabular border-t border-[var(--color-hairline)] py-2 text-right font-medium">{num(r.max, 1)} ms</span>
-            <span className="tabular border-t border-[var(--color-hairline)] py-2 text-right text-[var(--color-ink-2)]">
-              {num(r.p50, 1)} ms
-            </span>
-          </div>
+      <div
+        className={`grid gap-x-4 text-sm ${
+          reads ? "grid-cols-[8rem_minmax(4rem,1fr)_5rem_7rem_5.5rem_minmax(16rem,2fr)]" : "grid-cols-[8rem_minmax(4rem,1fr)_5rem_7rem_5.5rem]"
+        }`}
+      >
+        {heads.map((h, i) => (
+          <span key={i} className={`pb-2 text-xs text-[var(--color-ink-3)] ${i >= 2 && i <= 4 ? "text-right" : ""}`}>
+            {h}
+          </span>
         ))}
+        {rows.map((r) => {
+          const cause = CAUSES[r.cause];
+          const cell = "border-t border-[var(--color-hairline)] py-2";
+          return (
+            <div key={r.startS} className="contents">
+              <span className={`tabular ${cell}`}>
+                {formatClock(r.startS)}
+                {r.endS > r.startS && <span className="text-[var(--color-ink-3)]">{` – ${formatClock(r.endS)}`}</span>}
+              </span>
+              <span className={`flex items-center ${cell}`}>
+                <span
+                  className="h-1.5 rounded-full"
+                  style={{ width: `${Math.max(4, (r.stutters / worst) * 100)}%`, background: "var(--color-series-8)" }}
+                />
+              </span>
+              <span className={`tabular text-right font-medium ${cell}`}>{r.stutters}</span>
+              <span className={`tabular text-right ${cell}`}>{num(r.worstMs, 1)} ms</span>
+              <span className={`tabular text-right text-[var(--color-ink-2)] ${cell}`}>{num(r.usualMs, 1)} ms</span>
+              {reads && (
+              <span className={`flex items-center gap-2 text-xs ${cell}`}>
+                {cause ? (
+                  <>
+                    <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: cause.color }} />
+                    <span className="text-[var(--color-ink-2)]">
+                      {cause.label}
+                      {r.cause === "reads" && ` (${num(r.readPeakMbps)} MB/s)`}
+                      <span className="text-[var(--color-ink-3)]"> · {cause.hint}</span>
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-[var(--color-ink-3)]">—</span>
+                )}
+              </span>
+              )}
+            </div>
+          );
+        })}
       </div>
+      {more > 0 && (
+        <p className="mt-3 text-xs text-[var(--color-ink-3)]">
+          {more} smaller hitch{more === 1 ? "" : "es"} not listed; the frame-time chart marks every one.
+        </p>
+      )}
     </section>
   );
 }
@@ -624,22 +674,20 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
         <>
           <Verdict verdict={detail.verdict} />
           <Timeline detail={detail} compare={compare} />
+          <Hitches detail={detail} />
         </>
       )}
 
-      <div className="grid gap-6 xl:grid-cols-2">
-        {detail.histogram && (
-          <section className="card px-6 py-5">
-            <h2 className="mb-1 text-sm font-semibold">Frame-time distribution</h2>
-            <p className="mb-3 text-xs text-[var(--color-ink-3)]">
-              Share of frames by frame time. A tall, narrow peak means even pacing.
-              {compare?.histogram ? " The outline is the compared session." : ""}
-            </p>
-            <FrameHistogram histogram={detail.histogram} compare={compare?.histogram} />
-          </section>
-        )}
-        {!s.timelinePruned && <WorstMoments samples={detail.samples} />}
-      </div>
+      {detail.histogram && (
+        <section className="card px-6 py-5">
+          <h2 className="mb-1 text-sm font-semibold">Frame-time distribution</h2>
+          <p className="mb-3 text-xs text-[var(--color-ink-3)]">
+            Share of frames by frame time. A tall, narrow peak means even pacing.
+            {compare?.histogram ? " The outline is the compared session." : ""}
+          </p>
+          <FrameHistogram histogram={detail.histogram} compare={compare?.histogram} />
+        </section>
+      )}
 
       <Compare detail={detail} compare={compare} onPick={setCompareId} />
       <Notes key={s.id} session={s} />

@@ -56,6 +56,7 @@
   --metric-vram: var(--color-series-7);
   --metric-power: var(--color-series-4);
   --metric-ram: var(--color-series-6);
+  --metric-reads: var(--color-series-4);
   color-scheme: dark;
 }
 
