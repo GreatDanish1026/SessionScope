@@ -2,6 +2,16 @@
 
 SessionScope shows the newest section once after it updates itself (Settings → About → What's new shows it again). Each section is also the release's notes on GitHub.
 
+## 1.3.0
+
+- **DLSS Frame Generation counted:** PresentMon shows DLSS-generated frames as ordinary ones, so sessions with it on reported the frame rate on screen as if the game rendered all of it. SessionScope now recognises the generated frames by how they are handed over and shows what the game itself rendered: in the stats ("72 fps · 36 fps rendered"), as a second line on the FPS chart, and in the limit verdict, which now judges the game's own frames. Applies to new sessions.
+- **Frame generation on vs off:** before and after can compare sessions with frame generation against sessions without it, with what the game rendered next to what reached the screen, so you can see what frame generation costs in real frames.
+- **Game restarts on the timeline:** when a game closes and comes back within the same session (directly or through its launcher), the timeline marks the moment. Restarts in sessions already recorded are read from SessionScope's log.
+- **Start with Windows stays put:** starting another copy of SessionScope (a portable or test copy) no longer moves "Start with Windows" to that copy. It only follows SessionScope when the copy it pointed to is gone.
+- **Menus and idle time left out:** a title screen, pause menu or a game left idle keeps rendering at a flat rate with the GPU nearly idle. Those stretches (30 s or more, much lighter than the rest of the session) now count like loading screens: shaded on the timeline and left out of the average, lows, stutters and limit verdict. One 40-minute session with 20 minutes in a menu read 71 fps; its play ran at 83. Sessions already recorded are checked once after the update.
+- **CPU and GPU both at the limit:** when the CPU and the GPU were both busy for the whole frame, the verdict now says so instead of "GPU-limited". When one is clearly busier, the other was waiting on it, and that one is the limit; a GPU at 97 % load or more is always the limit.
+- **Hitch causes stutter by stutter:** each stutter is checked for a burst of data read around its own moment, and a hitch reads "Reading data" only when half or more of its stutters had one. Long hitches nearly always held a burst somewhere, so they all read "Reading data" before. The table shows how many stutters came with a burst.
+
 ## 1.2.0
 
 - **Your setup, recorded:** each session lists the upscalers, frame generation and mods the game loaded: DLSS (with Frame Generation and Ray Reconstruction), FSR, XeSS, ReShade and its add-ons, RenoDX, REFramework, UE4SS, OptiScaler, Special K and ASI mods, with their versions. SessionScope reads them from the game's own DLLs, nothing to set up. They show on the session page, in exports, and as groups in before and after: "With ReShade" against "Without ReShade", or DLSS 310.2 against 310.4.

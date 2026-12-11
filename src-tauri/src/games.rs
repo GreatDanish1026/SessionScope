@@ -1,6 +1,6 @@
 //! Games, executables, sessions and settings in the database.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -332,6 +332,127 @@ fn highest_logged_session(text: &str) -> i64 {
         .unwrap_or(0)
 }
 
+/// Something that happened during a session, for the timeline.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionEvent {
+    /// Seconds from the session start.
+    pub t_s: f64,
+    /// "restart": the session went back to an exe it already ran (the game
+    /// closed and came back within the grace period, possibly through its
+    /// launcher); "switch": it moved on to an exe for the first time (a
+    /// launcher handing over to the game).
+    pub kind: String,
+    pub detail: Option<String>,
+}
+
+pub fn session_events(conn: &Connection, session_id: i64) -> Vec<SessionEvent> {
+    let Ok(mut stmt) = conn.prepare("SELECT t_ms, kind, detail FROM session_events WHERE session_id = ?1 ORDER BY t_ms") else {
+        return Vec::new();
+    };
+    stmt.query_map([session_id], |r| {
+        Ok(SessionEvent { t_s: r.get::<_, i64>(0)? as f64 / 1000.0, kind: r.get(1)?, detail: r.get(2)? })
+    })
+    .map(|rows| rows.filter_map(Result::ok).collect())
+    .unwrap_or_default()
+}
+
+fn add_session_event(conn: &Connection, session_id: i64, at_ms: i64, kind: &str, exe: &str, from: &str) {
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO session_events (session_id, t_ms, kind, detail, from_exe)
+         SELECT id, ?2 - started_at, ?3, ?4, ?5 FROM sessions WHERE id = ?1 AND ?2 >= started_at",
+        params![session_id, at_ms, kind, exe, from],
+    );
+}
+
+/// "restart" when `exe` is one the session already ran (`seen`), else "switch".
+fn change_kind<'a>(seen: impl IntoIterator<Item = &'a str>, exe: &str) -> &'static str {
+    if seen.into_iter().any(|s| s.eq_ignore_ascii_case(exe)) {
+        "restart"
+    } else {
+        "switch"
+    }
+}
+
+/// The session's game now runs as `exe` / `pid`. Records the event and
+/// returns its kind (`SessionEvent::kind`).
+pub fn change_session_process(conn: &Connection, session_id: i64, exe: &str, pid: u32, at_ms: i64) -> &'static str {
+    let before: String =
+        conn.query_row("SELECT exe_name FROM sessions WHERE id = ?1", [session_id], |r| r.get(0)).ok().flatten().unwrap_or_default();
+    let mut seen: Vec<String> = vec![before.clone()];
+    if let Ok(mut stmt) = conn.prepare("SELECT detail, from_exe FROM session_events WHERE session_id = ?1") {
+        if let Ok(rows) = stmt.query_map([session_id], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?))) {
+            for (a, b) in rows.flatten() {
+                seen.extend(a);
+                seen.extend(b);
+            }
+        }
+    }
+    let kind = change_kind(seen.iter().map(String::as_str), exe);
+    add_session_event(conn, session_id, at_ms, kind, exe, &before);
+    update_session_process(conn, session_id, exe, pid);
+    kind
+}
+
+const EVENTS_FROM_LOG: &str = "events_from_log";
+
+/// Restarts and switches of sessions recorded before they were stored, read
+/// once from the activity log ("Game started: X (a.exe, pid 1) session 5",
+/// "  X now runs as a.exe (pid 2)", "Game ended: X session 5").
+pub fn events_from_log(conn: &Connection, log_files: &[std::path::PathBuf]) {
+    if get_setting::<bool>(conn, EVENTS_FROM_LOG).is_some() {
+        return;
+    }
+    // Oldest file first: .log.old holds the earlier lines.
+    for file in log_files.iter().rev() {
+        if let Ok(text) = std::fs::read_to_string(file) {
+            for (session_id, at_ms, kind, exe, from) in logged_events(&text) {
+                add_session_event(conn, session_id, at_ms, kind, &exe, &from);
+            }
+        }
+    }
+    let _ = set_setting(conn, EVENTS_FROM_LOG, &true);
+}
+
+fn logged_events(text: &str) -> Vec<(i64, i64, &'static str, String, String)> {
+    use chrono::{Local, NaiveDateTime, TimeZone};
+    // Game name -> (session, exes run so far, the current one last).
+    let mut open: HashMap<String, (i64, Vec<String>)> = HashMap::new();
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let (Some(stamp), Some(rest)) = (line.get(..19), line.get(19..)) else { continue };
+        let Some(at_ms) = NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M:%S")
+            .ok()
+            .and_then(|t| Local.from_local_datetime(&t).single())
+            .map(|t| t.timestamp_millis())
+        else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        if let Some(started) = rest.strip_prefix("Game started: ") {
+            // "Vodka (vodka.exe, pid 7308) session 115"
+            let (Some(open_paren), Some(session)) = (started.rfind(" ("), started.rsplit(" session ").next()) else { continue };
+            let name = &started[..open_paren];
+            let exe = started[open_paren + 2..].split(", pid").next().unwrap_or("").to_string();
+            if let Ok(id) = session.trim().parse::<i64>() {
+                open.insert(name.to_string(), (id, vec![exe]));
+            }
+        } else if let Some(ended) = rest.strip_prefix("Game ended: ") {
+            if let Some(name) = ended.rsplit_once(" session ").map(|(n, _)| n) {
+                open.remove(name);
+            }
+        } else if let Some((name, tail)) = rest.split_once(" now runs as ") {
+            let exe = tail.split(" (pid").next().unwrap_or("").to_string();
+            if let Some((id, seen)) = open.get_mut(name) {
+                let kind = change_kind(seen.iter().map(String::as_str), &exe);
+                out.push((*id, at_ms, kind, exe.clone(), seen.last().cloned().unwrap_or_default()));
+                seen.push(exe);
+            }
+        }
+    }
+    out
+}
+
 pub fn update_session_process(conn: &Connection, session_id: i64, exe: &str, pid: u32) {
     let _ = conn.execute(
         "UPDATE sessions SET exe_name = ?2, process_id = ?3 WHERE id = ?1",
@@ -362,14 +483,15 @@ pub fn insert_samples(
         let mut stmt = tx
             .prepare_cached(
                 "INSERT INTO samples (session_id, t_ms, pid, frames, fps, displayed_fps,
-                     frame_p50_ms, frame_p99_ms, frame_max_ms, cpu_busy_ms, gpu_time_ms, stutters, loading, gpu_busy_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                     frame_p50_ms, frame_p99_ms, frame_max_ms, cpu_busy_ms, gpu_time_ms, stutters, loading, gpu_busy_ms, generated)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT(session_id, t_ms) DO UPDATE SET
                      pid = excluded.pid, frames = excluded.frames, fps = excluded.fps,
                      displayed_fps = excluded.displayed_fps, frame_p50_ms = excluded.frame_p50_ms,
                      frame_p99_ms = excluded.frame_p99_ms, frame_max_ms = excluded.frame_max_ms,
                      cpu_busy_ms = excluded.cpu_busy_ms, gpu_time_ms = excluded.gpu_time_ms,
-                     stutters = excluded.stutters, loading = excluded.loading, gpu_busy_ms = excluded.gpu_busy_ms",
+                     stutters = excluded.stutters, loading = excluded.loading, gpu_busy_ms = excluded.gpu_busy_ms,
+                     generated = excluded.generated",
             )
             .map_err(sql_err("Could not save samples"))?;
         for s in samples {
@@ -387,12 +509,30 @@ pub fn insert_samples(
                 s.gpu_time_ms,
                 s.stutters,
                 s.loading,
-                s.gpu_busy_ms
+                s.gpu_busy_ms,
+                s.generated
             ])
             .map_err(sql_err("Could not save sample"))?;
         }
     }
     tx.commit().map_err(sql_err("Could not save samples"))
+}
+
+/// `summary` with the numbers `idle::mark` re-scored read back from the session.
+pub fn rescored_summary(conn: &Connection, session_id: i64, mut summary: crate::framestats::SessionSummary) -> crate::framestats::SessionSummary {
+    if let Ok((avg, low1, low01, p99, stutters, loading_ms)) = conn.query_row(
+        "SELECT avg_fps, low_1pct_fps, low_01pct_fps, p99_frame_ms, stutter_count, loading_ms FROM sessions WHERE id = ?1",
+        [session_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, Option<i64>>(4)?, r.get::<_, Option<i64>>(5)?)),
+    ) {
+        summary.avg_fps = avg;
+        summary.low_1pct_fps = low1;
+        summary.low_01pct_fps = low01;
+        summary.p99_frame_ms = p99;
+        summary.stutter_count = stutters.unwrap_or(0).max(0) as u64;
+        summary.loading_seconds = (loading_ms.unwrap_or(0).max(0) / 1000) as u64;
+    }
+    summary
 }
 
 pub fn save_frame_summary(
@@ -886,6 +1026,30 @@ mod tests {
     }
 
     #[test]
+    fn restarts_are_read_from_the_log() {
+        let log = "2026-12-11 11:30:08  Game started: Vodka (vodka.exe, pid 2636) session 114\n\
+2026-12-11 11:30:13    Setup: DLSS Frame Generation 310.9.16\n\
+2026-12-11 11:38:04    Vodka now runs as vodka.exe (pid 12928)\n\
+2026-12-11 11:40:00  Game started: Some Game (2024) (launcher.exe, pid 5) session 115\n\
+2026-12-11 11:40:20    Some Game (2024) now runs as game.exe (pid 6)\n\
+2026-12-11 12:49:46  Game ended: Vodka session 114\n\
+2026-12-11 12:50:00    Vodka now runs as vodka.exe (pid 1)\n";
+        let events = logged_events(log);
+        assert_eq!(events.len(), 2);
+        assert_eq!((events[0].0, events[0].2, events[0].3.as_str()), (114, "restart", "vodka.exe"));
+        assert_eq!((events[1].0, events[1].2, events[1].3.as_str()), (115, "switch", "game.exe"));
+        assert_eq!(events[0].1 - events[1].1, -(2 * 60 + 16) * 1000);
+        // GTA IV relaunched through its launcher: back to the launcher and
+        // then the game again are restarts; the first hand-over is a switch.
+        let gta = "2026-12-10 12:02:46  Game started: GTA IV (PlayGTAIV.exe, pid 1) session 81\n\
+2026-12-10 12:02:48    GTA IV now runs as GTAIV.exe (pid 2)\n\
+2026-12-10 12:04:15    GTA IV now runs as PlayGTAIV.exe (pid 1)\n\
+2026-12-10 12:04:39    GTA IV now runs as GTAIV.exe (pid 3)\n";
+        let kinds: Vec<&str> = logged_events(gta).iter().map(|e| e.2).collect();
+        assert_eq!(kinds, vec!["switch", "restart", "restart"]);
+    }
+
+    #[test]
     fn sessions_record_the_games_version_and_steam_build() {
         let dir = tempfile::tempdir().unwrap();
         let mut conn = db::open(&dir.path().join("t.db")).unwrap();
@@ -1079,6 +1243,7 @@ mod tests {
             gpu_busy_ms: None,
             stutters: 0,
             loading: false,
+            generated: 0,
         };
         insert_samples(&conn, sid, &[frame]).unwrap();
         save_hw_summary(&conn, sid).unwrap();

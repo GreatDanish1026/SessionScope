@@ -8,6 +8,7 @@ mod db;
 mod export;
 mod framestats;
 mod gpu;
+mod idle;
 mod games;
 mod library;
 mod matcher;
@@ -754,6 +755,7 @@ pub fn run() {
             let conn = db::open(&db_path)?;
             let log = applog::AppLog::new(data_dir.join("sessionscope.log"));
             games::seed_session_floor(&conn, &[data_dir.join("sessionscope.log"), data_dir.join("sessionscope.log.old")]);
+            games::events_from_log(&conn, &[data_dir.join("sessionscope.log"), data_dir.join("sessionscope.log.old")]);
             log.line(format!(
                 "SessionScope {} started{}",
                 app.package_info().version,
@@ -764,9 +766,11 @@ pub fn run() {
             let monitor = Monitor::start(app.handle().clone(), db_path.clone(), log.clone());
             app.manage(monitor);
 
-            // Keep the startup entry pointing at this exe if it moved.
+            // Keep the startup entry pointing at this exe if SessionScope
+            // moved (the registered exe is gone). Another copy that still
+            // exists, such as a test build, never takes the entry over.
             let autostart = shell::autostart::state();
-            if autostart.enabled && autostart.other_exe {
+            if autostart.enabled && autostart.other_exe_missing && !cfg!(debug_assertions) {
                 if shell::autostart::set(true, autostart.minimized).is_ok() {
                     log.line("Start with Windows updated to this copy of SessionScope");
                 }

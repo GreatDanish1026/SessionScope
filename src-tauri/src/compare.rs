@@ -42,6 +42,9 @@ pub struct GroupStats {
     pub session_ids: Vec<i64>,
     pub gameplay_ms: i64,
     pub avg_fps: Option<f64>,
+    /// The game's own frame rate (presented less generated frames), when
+    /// any member generated frames.
+    pub rendered_fps: Option<f64>,
     pub low_1pct_fps: Option<f64>,
     pub low_01pct_fps: Option<f64>,
     pub p99_frame_ms: Option<f64>,
@@ -73,6 +76,12 @@ struct Row {
     version: Option<String>,
     build: Option<String>,
     driver: Option<String>,
+    /// Share of the presented frames that were generated.
+    generated_share: f64,
+    /// Frame generation used (generated frames counted), not used, or None
+    /// for sessions from before DLSS Frame Generation was told apart (their
+    /// zero proves nothing).
+    frame_generation: Option<bool>,
     /// Setup item names and "name version" labels; None when never scanned.
     setup: Option<Vec<crate::setup::Item>>,
 }
@@ -93,6 +102,7 @@ impl Row {
             // Only scanned sessions: an old session is not "without ReShade".
             "setup" => self.setup.as_ref().is_some_and(|items| items.iter().any(|i| i.name == key.value) != key.without),
             "setup_version" => self.setup.as_ref().is_some_and(|items| items.iter().any(|i| i.label() == key.value)),
+            "frame_generation" => self.frame_generation.is_some_and(|used| used != key.without),
             kind => self.value(kind) == Some(key.value.as_str()),
         }
     }
@@ -103,7 +113,10 @@ fn rows(conn: &Connection, game_id: i64) -> Result<Vec<Row>, String> {
         .prepare(
             "SELECT id, started_at, ended_at - started_at - COALESCE(loading_ms, 0), avg_fps,
                     COALESCE(stutter_count, 0), avg_gpu_pct, avg_cpu_busy_ms, avg_gpu_busy_ms, max_vram_mb,
-                    tags, game_version, game_build, gpu_driver
+                    tags, game_version, game_build, gpu_driver,
+                    CASE WHEN frames_presented > 0 THEN 1.0 * COALESCE(frames_generated, 0) / frames_presented ELSE 0 END,
+                    CASE WHEN COALESCE(frames_generated, 0) > 0 THEN 1
+                         WHEN EXISTS (SELECT 1 FROM samples WHERE session_id = sessions.id AND generated IS NOT NULL) THEN 0 END
              FROM sessions
              WHERE game_id = ?1 AND ended_at IS NOT NULL AND avg_fps IS NOT NULL
              ORDER BY started_at",
@@ -126,6 +139,8 @@ fn rows(conn: &Connection, game_id: i64) -> Result<Vec<Row>, String> {
                 version: r.get(10)?,
                 build: r.get(11)?,
                 driver: r.get(12)?,
+                generated_share: r.get(13)?,
+                frame_generation: r.get::<_, Option<i64>>(14)?.map(|v| v != 0),
                 setup: None,
             })
         })
@@ -181,6 +196,13 @@ pub fn group_options(conn: &Connection, game_id: i64) -> Result<Vec<GroupOption>
             }
         }
     }
+    // Frame generation used against not used (sessions where it can be told).
+    let fg = GroupKey { kind: "frame_generation".into(), value: "Frame generation".into(), without: false };
+    let no_fg = GroupKey { without: true, ..fg.clone() };
+    if rows.iter().any(|r| r.matches(&fg)) && rows.iter().any(|r| r.matches(&no_fg)) {
+        add(no_fg);
+        add(fg);
+    }
     for kind in ["version", "build", "driver"] {
         let mut values: BTreeMap<&str, i64> = BTreeMap::new();
         for r in &rows {
@@ -214,6 +236,11 @@ fn stats(conn: &Connection, members: &[&Row]) -> GroupStats {
         session_ids: members.iter().map(|r| r.id).collect(),
         gameplay_ms: members.iter().map(|r| r.gameplay_ms).sum(),
         avg_fps: weighted(members, |r| Some(r.avg_fps)),
+        rendered_fps: members
+            .iter()
+            .any(|r| r.generated_share > 0.0)
+            .then(|| weighted(members, |r| Some(r.avg_fps * (1.0 - r.generated_share))))
+            .flatten(),
         avg_gpu_pct: weighted(members, |r| r.avg_gpu_pct),
         avg_cpu_busy_ms: weighted(members, |r| r.avg_cpu_busy_ms),
         avg_gpu_busy_ms: weighted(members, |r| r.avg_gpu_busy_ms),
@@ -248,10 +275,14 @@ fn stats(conn: &Connection, members: &[&Row]) -> GroupStats {
     g.low_01pct_fps = merged.worst_average_ms(0.001).map(|ms| 1000.0 / ms);
     g.p99_frame_ms = merged.percentile_ms(0.99);
 
-    // Limit verdict over every gameplay second.
+    // Limit verdict over every gameplay second (the game's own frames with
+    // frame generation, as on the session page).
     // Each session's own ceiling (`find_cap`) as on its session page.
     if let Ok(mut stmt) = conn.prepare(&format!(
-        "SELECT session_id, fps, frame_p50_ms, gpu_pct, gpu_busy_ms, cpu_busy_ms, cpu_max_core_pct
+        "SELECT session_id,
+                CASE WHEN generated > 0 AND frames > generated THEN fps * (frames - generated) / frames ELSE fps END,
+                CASE WHEN generated > 0 AND frames > generated THEN 1000.0 * frames / (fps * (frames - generated)) ELSE frame_p50_ms END,
+                gpu_pct, gpu_busy_ms, cpu_busy_ms, cpu_max_core_pct
          FROM samples WHERE session_id IN ({marks}) AND COALESCE(loading, 0) = 0 ORDER BY session_id"
     )) {
         let seconds = stmt.query_map(params_from_iter(ids.iter()), |r| {
@@ -389,6 +420,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!((r.a.session_ids.clone(), r.b.session_ids.clone()), (vec![3], vec![2]));
+
+        // Frame generation: session 1 is from before it could be told (no
+        // per-second counts): on neither side. 2 generated half its frames,
+        // 3 none.
+        conn.execute("UPDATE samples SET generated = 0 WHERE session_id IN (2, 3)", []).unwrap();
+        conn.execute("UPDATE sessions SET frames_presented = 1000, frames_generated = 500 WHERE id = 2", []).unwrap();
+        conn.execute("UPDATE sessions SET frames_presented = 1000, frames_generated = 0 WHERE id = 3", []).unwrap();
+        let keys: Vec<(String, bool, usize)> =
+            group_options(&conn, 1).unwrap().into_iter().filter(|o| o.key.kind == "frame_generation").map(|o| (o.key.value, o.key.without, o.sessions)).collect();
+        assert_eq!(keys, vec![("Frame generation".into(), true, 1), ("Frame generation".into(), false, 1)]);
+        let fg = GroupKey { kind: "frame_generation".into(), value: "Frame generation".into(), without: false };
+        let f = compare(&conn, 1, &GroupKey { without: true, ..fg.clone() }, &fg).unwrap();
+        assert_eq!((f.a.session_ids.clone(), f.b.session_ids.clone()), (vec![3], vec![2]));
+        assert_eq!(f.a.rendered_fps, None);
+        assert!((f.b.rendered_fps.unwrap() - f.b.avg_fps.unwrap() / 2.0).abs() < 1e-9);
     }
 }
 

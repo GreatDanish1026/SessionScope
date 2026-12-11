@@ -74,6 +74,9 @@ pub struct Samples {
     pub t: Vec<f64>,
     pub fps: Vec<Option<f64>>,
     pub displayed_fps: Vec<Option<f64>>,
+    /// The game's own frames per second with frame generation (presents
+    /// less generated ones); None without generated frames.
+    pub rendered_fps: Vec<Option<f64>>,
     pub frame_p50_ms: Vec<Option<f64>>,
     pub frame_p99_ms: Vec<Option<f64>>,
     pub frame_max_ms: Vec<Option<f64>>,
@@ -115,6 +118,8 @@ pub struct HistogramView {
 pub struct Verdict {
     pub gpu: u32,
     pub cpu: u32,
+    /// CPU and GPU both busy for the whole frame.
+    pub both: u32,
     pub capped: u32,
     pub mixed: u32,
     /// The class covering most seconds, or None without enough data.
@@ -143,6 +148,8 @@ pub struct SessionDetail {
     pub hitches: Vec<Hitch>,
     /// How many clusters the session had in all.
     pub hitch_total: usize,
+    /// Restarts and process switches, for the timeline.
+    pub events: Vec<crate::games::SessionEvent>,
 }
 
 /// Stutter seconds this close together are one hitch cluster.
@@ -163,8 +170,13 @@ pub struct Hitch {
     /// Most the game read in a second around the hitch, and its usual rate.
     pub read_peak_mbps: Option<f64>,
     pub read_usual_mbps: Option<f64>,
-    /// "reads": the game was loading data (asset streaming); "quiet": no
-    /// extra reads (shader compiling, the game's own work); None: unknown.
+    /// Stutters with a burst of reads from 2 s before to 1 s after their own
+    /// second (a long hitch nearly always holds a burst somewhere, so each
+    /// stutter is judged on its own moment).
+    pub read_stutters: Option<i64>,
+    /// "reads": half or more of the stutters came with a burst of reads
+    /// (asset streaming); "quiet": fewer (shader compiling, the game's own
+    /// work); None: no read data.
     pub cause: Option<&'static str>,
 }
 
@@ -189,6 +201,15 @@ pub fn hitches(s: &Samples) -> (Vec<Hitch>, usize) {
         }
     }
     let usual_reads = median((0..n).filter(|&i| !s.loading[i]).filter_map(|i| s.process_read_mbps.get(i).copied().flatten()).collect());
+    // A burst: well above the usual rate (3x and 10 MB/s more, 10 MB/s at least).
+    let burst_at: Vec<f64> = match usual_reads {
+        Some(usual) => (0..n)
+            .filter(|&i| s.process_read_mbps.get(i).copied().flatten().is_some_and(|v| v >= 10.0 && v >= usual * 3.0 && v >= usual + 10.0))
+            .map(|i| s.t[i])
+            .collect(),
+        None => Vec::new(),
+    };
+    let burst_near = |t: f64| burst_at.iter().any(|b| *b >= t - 2.0 && *b <= t + 1.0);
     let mut out: Vec<Hitch> = groups
         .iter()
         .map(|g| {
@@ -196,19 +217,19 @@ pub fn hitches(s: &Samples) -> (Vec<Hitch>, usize) {
             // Reads from 2 s before to 1 s after: streaming starts before the hitch.
             let window = (0..n).filter(|&i| s.t[i] >= start_s - 2.0 && s.t[i] <= end_s + 1.0);
             let read_peak = window.filter_map(|i| s.process_read_mbps.get(i).copied().flatten()).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
-            let cause = match (read_peak, usual_reads) {
-                (Some(peak), Some(usual)) if peak >= 10.0 && peak >= usual * 3.0 && peak >= usual + 10.0 => Some("reads"),
-                (Some(_), Some(_)) => Some("quiet"),
-                _ => None,
-            };
+            let stutters: i64 = g.iter().map(|&i| s.stutters[i].unwrap_or(0)).sum();
+            let read_stutters = (read_peak.is_some() && usual_reads.is_some())
+                .then(|| g.iter().filter(|&&i| burst_near(s.t[i])).map(|&i| s.stutters[i].unwrap_or(0)).sum::<i64>());
+            let cause = read_stutters.map(|r| if r > 0 && r * 2 >= stutters { "reads" } else { "quiet" });
             Hitch {
                 start_s,
                 end_s,
-                stutters: g.iter().map(|&i| s.stutters[i].unwrap_or(0)).sum(),
+                stutters,
                 worst_ms: g.iter().filter_map(|&i| s.frame_max_ms[i]).fold(0.0, f64::max),
                 usual_ms: median(g.iter().filter_map(|&i| s.frame_p50_ms[i]).collect()),
                 read_peak_mbps: read_peak,
                 read_usual_mbps: usual_reads,
+                read_stutters,
                 cause,
             }
         })
@@ -271,6 +292,10 @@ pub fn find_cap(fps: impl IntoIterator<Item = f64>) -> Option<f64> {
 /// - "gpu": the GPU was busy (load ≥ 92 %, or GPU busy ≥ 85 % of the frame);
 /// - "cpu": the game's CPU work filled the frame (CPU busy ≥ 85 %) and a CPU
 ///   thread was flat out (≥ 90 %) while the GPU waited;
+/// - "both": the GPU and the CPU were both full (the GPU under 97 % load:
+///   at 97 % it is never idle and the verdict stays "gpu"). When both are, the one busy
+///   for less of the frame waited on the other: 8 % of the frame or more
+///   apart makes it "gpu" or "cpu", closer than that "both";
 /// - "capped": the frame rate sat at the session's ceiling (`find_cap`), or
 ///   the GPU had room and no CPU thread was flat out: a frame cap, V-Sync or
 ///   Reflex set the pace (their sleep can make CPU busy look full);
@@ -283,11 +308,25 @@ pub fn classify(s: &Second) -> Option<&'static str> {
     }
     let frame_ms = s.frame_ms.unwrap_or(1000.0 / fps);
     let gpu_full = s.gpu_pct.is_some_and(|g| g >= 92.0) || s.gpu_busy_ms.is_some_and(|g| g >= 0.85 * frame_ms);
-    if gpu_full {
-        return Some("gpu");
-    }
     let cpu_fills_frame = s.cpu_busy_ms.is_some_and(|c| c >= 0.85 * frame_ms);
     let thread_flat_out = s.busiest_core_pct.is_none_or(|c| c >= 90.0);
+    if gpu_full {
+        if cpu_fills_frame && thread_flat_out {
+            if let (Some(cpu), Some(gpu)) = (s.cpu_busy_ms, s.gpu_busy_ms) {
+                let apart = 0.08 * frame_ms;
+                return Some(if cpu - gpu >= apart {
+                    "cpu"
+                } else if gpu - cpu >= apart || s.gpu_pct.is_some_and(|g| g >= 97.0) {
+                    // A GPU at 97 % load is never idle: a CPU thread at 90 %+
+                    // (often not the game's) does not make it a shared limit.
+                    "gpu"
+                } else {
+                    "both"
+                });
+            }
+        }
+        return Some("gpu");
+    }
     if cpu_fills_frame && thread_flat_out {
         return Some("cpu");
     }
@@ -313,13 +352,14 @@ pub fn summarize(limits: &[Option<&'static str>]) -> Verdict {
         match *l {
             "gpu" => v.gpu += 1,
             "cpu" => v.cpu += 1,
+            "both" => v.both += 1,
             "capped" => v.capped += 1,
             _ => v.mixed += 1,
         }
     }
-    let total = v.gpu + v.cpu + v.capped + v.mixed;
+    let total = v.gpu + v.cpu + v.both + v.capped + v.mixed;
     if total >= 10 {
-        v.main = [("gpu", v.gpu), ("cpu", v.cpu), ("capped", v.capped), ("mixed", v.mixed)]
+        v.main = [("gpu", v.gpu), ("cpu", v.cpu), ("both", v.both), ("capped", v.capped), ("mixed", v.mixed)]
             .into_iter()
             .max_by_key(|(_, n)| *n)
             .map(|(k, _)| k);
@@ -409,7 +449,8 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
                 "SELECT t_ms, fps, displayed_fps, frame_p50_ms, frame_p99_ms, frame_max_ms, stutters,
                         cpu_pct, cpu_max_core_pct, process_cpu_pct, gpu_pct, gpu_clock_mhz, gpu_temp_c,
                         gpu_power_w, vram_used_mb, ram_used_mb, process_ram_mb, cpu_busy_ms, gpu_time_ms,
-                        COALESCE(loading, 0), cpu_temp_c, gpu_busy_ms, process_read_mbps
+                        COALESCE(loading, 0), cpu_temp_c, gpu_busy_ms, process_read_mbps,
+                        CASE WHEN generated > 0 AND frames > generated THEN fps * (frames - generated) / frames END
                  FROM samples WHERE session_id = ?1 ORDER BY t_ms",
             )
             .map_err(sql_err("Could not read samples"))?;
@@ -439,17 +480,21 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
             s.cpu_temp_c.push(r.get(20).ok().flatten());
             s.gpu_busy_ms.push(r.get(21).ok().flatten());
             s.process_read_mbps.push(r.get(22).ok().flatten());
+            s.rendered_fps.push(r.get(23).ok().flatten());
         }
     }
-    let cap_fps = find_cap((0..samples.t.len()).filter(|i| !samples.loading[*i]).filter_map(|i| samples.fps[i]));
+    // Rendered frames with frame generation: the rate `classify` is given.
+    let cap_fps = find_cap((0..samples.t.len()).filter(|i| !samples.loading[*i]).filter_map(|i| samples.rendered_fps[i].or(samples.fps[i])));
     samples.limit = (0..samples.t.len())
         .map(|i| {
             if samples.loading[i] {
                 return None;
             }
+            // With frame generation the game's own frame time sets the limit.
+            let rendered = samples.rendered_fps[i];
             classify(&Second {
-                fps: samples.fps[i],
-                frame_ms: samples.frame_p50_ms[i],
+                fps: rendered.or(samples.fps[i]),
+                frame_ms: rendered.map(|r| 1000.0 / r).or(samples.frame_p50_ms[i]),
                 gpu_pct: samples.gpu_pct[i],
                 gpu_busy_ms: samples.gpu_busy_ms[i],
                 cpu_busy_ms: samples.cpu_busy_ms[i],
@@ -490,7 +535,8 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
     };
 
     let (hitches, hitch_total) = hitches(&samples);
-    Ok(SessionDetail { session, samples, histogram, verdict, siblings, hitches, hitch_total })
+    let events = crate::games::session_events(conn, session_id);
+    Ok(SessionDetail { session, samples, histogram, verdict, siblings, hitches, hitch_total, events })
 }
 
 pub fn set_notes(conn: &Connection, session_id: i64, notes: &str, tags: &[String]) -> Result<(), String> {
@@ -548,11 +594,12 @@ mod tests {
             s.stutters[i] = Some(n);
             s.frame_max_ms[i] = Some(worst);
         };
-        // Cluster A: seconds 10, 12, 13 (gaps <= 3 s), 5 stutters, with a read burst at 9.
+        // Cluster A: seconds 10, 12, 13 (gaps <= 3 s), 5 stutters, read bursts at 9 and 12.
         hitch(&mut s, 10, 2, 80.0);
         hitch(&mut s, 12, 1, 40.0);
         hitch(&mut s, 13, 2, 120.0);
         s.process_read_mbps[9] = Some(240.0);
+        s.process_read_mbps[12] = Some(90.0);
         // Cluster B: second 30, one stutter, no extra reads.
         hitch(&mut s, 30, 1, 300.0);
         // Cluster C: second 45, two stutters while loading: left out.
@@ -562,7 +609,7 @@ mod tests {
         let (list, total) = hitches(&s);
         assert_eq!(total, 2);
         assert_eq!((list[0].start_s, list[0].end_s, list[0].stutters, list[0].worst_ms), (10.0, 13.0, 5, 120.0));
-        assert_eq!(list[0].cause, Some("reads"));
+        assert_eq!((list[0].cause, list[0].read_stutters), (Some("reads"), Some(5)));
         assert_eq!(list[0].read_peak_mbps, Some(240.0));
         assert_eq!(list[0].usual_ms, Some(8.0));
         assert_eq!((list[1].start_s, list[1].cause), (30.0, Some("quiet")));
@@ -574,6 +621,27 @@ mod tests {
         s.stutters[13] = Some(0);
         hitch(&mut s, 17, 1, 50.0);
         assert_eq!(hitches(&s).1, 3);
+    }
+
+    #[test]
+    fn a_long_hitch_is_judged_stutter_by_stutter() {
+        // 40 s of stutters every 2 s: one cluster. Only the first two stutters
+        // come with a burst of reads: not asset streaming, though the window
+        // around the whole cluster holds a 300 MB/s peak.
+        let mut s = Samples::default();
+        for i in 0..80 {
+            s.t.push(i as f64);
+            s.stutters.push(Some(if (20..60).contains(&i) && i % 2 == 0 { 1 } else { 0 }));
+            s.frame_max_ms.push(Some(30.0));
+            s.frame_p50_ms.push(Some(8.0));
+            s.loading.push(false);
+            s.process_read_mbps.push(Some(5.0));
+        }
+        s.process_read_mbps[21] = Some(300.0);
+        let (list, total) = hitches(&s);
+        assert_eq!(total, 1);
+        assert_eq!((list[0].stutters, list[0].read_stutters, list[0].cause), (20, Some(2), Some("quiet")));
+        assert_eq!(list[0].read_peak_mbps, Some(300.0));
     }
 
     #[test]
@@ -614,6 +682,13 @@ mod tests {
         // In-game cap / Reflex: CPU busy covers the frame (the sleep), but no
         // thread is flat out and the GPU only works half the frame: capped.
         assert_eq!(classify(&sec(152.0, 6.6, Some(88.0), Some(3.4), Some(6.5), Some(72.0))), Some("capped"));
+        // Vodka: GPU busy 98 % and CPU busy 101 % of the frame, a thread flat
+        // out: both at the limit. CPU busy well ahead (GPU idles 12 % of the
+        // frame waiting for it): CPU-bound despite NVML's 93 %.
+        assert_eq!(classify(&sec(76.0, 13.2, Some(93.0), Some(12.9), Some(13.3), Some(100.0))), Some("both"));
+        assert_eq!(classify(&sec(76.0, 13.2, Some(93.0), Some(11.6), Some(13.2), Some(100.0))), Some("cpu"));
+        // Both full but no thread flat out (a limiter's sleep in CPU busy): GPU.
+        assert_eq!(classify(&sec(76.0, 13.2, Some(97.0), Some(12.9), Some(13.2), Some(70.0))), Some("gpu"));
         // Menus / loading: skipped.
         assert_eq!(classify(&sec(2.0, 500.0, Some(10.0), None, None, None)), None);
         assert_eq!(classify(&Second { gpu_pct: Some(99.0), ..Default::default() }), None);
@@ -642,6 +717,47 @@ mod tests {
 
 #[cfg(test)]
 mod real_db {
+    /// SS_DB=<copy> SS_SESSION=<id> cargo test --lib review_session -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn review_session() {
+        let conn = crate::db::open(std::path::Path::new(&std::env::var("SS_DB").unwrap())).unwrap();
+        let id: i64 = std::env::var("SS_SESSION").unwrap().parse().unwrap();
+        let d = super::session_detail(&conn, id).unwrap();
+        let s = &d.session;
+        println!("{} #{} {:?}..{:?} state {} capture {:?}", s.game_name, s.id, s.started_at, s.ended_at, s.state, s.capture_status);
+        println!("fps {:?} 1% {:?} 0.1% {:?} p99 {:?} stutters {:?} loading_ms {:?}", s.avg_fps, s.low_1pct_fps, s.low_01pct_fps, s.p99_frame_ms, s.stutter_count, s.loading_ms);
+        println!("frames presented {:?} displayed {:?} generated {:?} mode {:?} runtime {:?}", s.frames_presented, s.frames_displayed, s.frames_generated, s.present_mode, s.present_runtime);
+        println!("gpu {:?} drv {:?} gpu% {:?} cpu {:?} core {:?} game cpu {:?} vram {:?} ram {:?} proc ram {:?}", s.gpu_name, s.gpu_driver, s.avg_gpu_pct, s.avg_cpu_pct, s.avg_cpu_max_core_pct, s.avg_process_cpu_pct, s.max_vram_mb, s.max_ram_mb, s.max_process_ram_mb);
+        println!("cpu busy {:?} gpu time {:?} gpu busy {:?} version {:?} build {:?}", s.avg_cpu_busy_ms, s.avg_gpu_time_ms, s.avg_gpu_busy_ms, s.game_version, s.game_build);
+        println!("setup {:?}", s.setup);
+        println!("verdict {:?}", d.verdict);
+        let n = d.samples.t.len();
+        let reads: Vec<f64> = d.samples.process_read_mbps.iter().flatten().copied().collect();
+        println!("samples {n}, with reads {}, reads max {:?}, loading seconds {}", reads.len(), reads.iter().copied().fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v)))), d.samples.loading.iter().filter(|l| **l).count());
+        // Gaps in the per-second timeline and seconds without fps.
+        let mut gaps = Vec::new();
+        for w in d.samples.t.windows(2) {
+            if w[1] - w[0] > 1.5 { gaps.push((w[0], w[1] - w[0])); }
+        }
+        println!("timeline gaps > 1.5 s: {:?}", gaps);
+        let no_fps: Vec<f64> = (0..n).filter(|&i| d.samples.fps[i].is_none()).map(|i| d.samples.t[i]).collect();
+        println!("seconds without fps: {} first {:?}", no_fps.len(), no_fps.iter().take(30).collect::<Vec<_>>());
+        let loading: Vec<f64> = (0..n).filter(|&i| d.samples.loading[i]).map(|i| d.samples.t[i]).collect();
+        println!("loading seconds: first {:?} last {:?}", loading.iter().take(20).collect::<Vec<_>>(), loading.iter().rev().take(5).collect::<Vec<_>>());
+        println!("hitches total {}", d.hitch_total);
+        for h in &d.hitches { println!("  {h:?}"); }
+        // fps by 5-minute block
+        let mut block = std::collections::BTreeMap::<i64, (f64, usize, i64)>::new();
+        for i in 0..n {
+            if let Some(f) = d.samples.fps[i] {
+                let e = block.entry((d.samples.t[i] / 300.0) as i64).or_default();
+                e.0 += f; e.1 += 1; e.2 += d.samples.stutters[i].unwrap_or(0);
+            }
+        }
+        for (b, (sum, c, st)) in block { println!("  {:>3}-{:>3} min: fps {:.1} over {} s, stutters {}", b * 5, b * 5 + 5, sum / c as f64, c, st); }
+    }
+
     /// Verdict of one session in a copy of a real database: SS_DB=<copy> SS_SESSION=<id>.
     #[test]
     #[ignore]

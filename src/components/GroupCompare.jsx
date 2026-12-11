@@ -24,15 +24,18 @@ function label(k) {
       return k.without ? `Without ${k.value}` : `With ${k.value}`;
     case "setup_version":
       return k.value;
+    case "frame_generation":
+      return k.without ? "Frame generation off" : "Frame generation on";
     default:
       return k.value;
   }
 }
 
-/** Before and after: the most-used tag against the rest, then a setup item
- * (ReShade, DLSS ...) with and without, else the last two of a kind. */
+/** Before and after: the most-used tag against the rest, then frame
+ * generation off / on, then a setup item (ReShade, DLSS ...) with and
+ * without, else the last two of a kind. */
 function defaults(options) {
-  for (const kind of ["tag", "setup"]) {
+  for (const kind of ["tag", "frame_generation", "setup"]) {
     const withs = options.filter((o) => o.key.kind === kind && !o.key.without);
     for (const t of [...withs].sort((x, y) => y.sessions - x.sessions)) {
       const rest = options.find((o) => o.key.kind === kind && o.key.without && o.key.value === t.key.value);
@@ -66,9 +69,9 @@ function GroupSelect({ value, options, onChange, color }) {
 }
 
 function VerdictCell({ verdict }) {
-  const total = verdict.gpu + verdict.cpu + verdict.capped + verdict.mixed;
+  const total = verdict.gpu + verdict.cpu + (verdict.both ?? 0) + verdict.capped + verdict.mixed;
   if (!verdict.main || !total) return <span className="text-[var(--color-ink-3)]">—</span>;
-  const parts = ["gpu", "cpu", "capped", "mixed"].filter((k) => verdict[k] > 0);
+  const parts = ["gpu", "cpu", "both", "capped", "mixed"].filter((k) => verdict[k] > 0);
   return (
     <div className="flex flex-col items-end gap-1">
       <span>
@@ -120,6 +123,9 @@ export default function GroupCompare({ gameId }) {
         ["Sessions", result.a.sessions, result.b.sessions, null, ""],
         ["Play time with frame data", result.a.gameplayMs, result.b.gameplayMs, "time", ""],
         ["Average FPS", result.a.avgFps, result.b.avgFps, true, " fps"],
+        ...(result.a.renderedFps != null || result.b.renderedFps != null
+          ? [["Rendered by the game", result.a.renderedFps ?? result.a.avgFps, result.b.renderedFps ?? result.b.avgFps, true, " fps"]]
+          : []),
         ["1% low", result.a.low1pctFps, result.b.low1pctFps, true, " fps"],
         ["0.1% low", result.a.low01pctFps, result.b.low01pctFps, true, " fps"],
         ["99th percentile frame", result.a.p99FrameMs, result.b.p99FrameMs, false, " ms", 1],

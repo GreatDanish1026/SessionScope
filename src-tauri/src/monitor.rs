@@ -682,10 +682,15 @@ impl Worker {
             }
             Event::PrimaryChanged { game_id, pid, exe } => {
                 if let Some(session_id) = sessions.get(&game_id) {
-                    games::update_session_process(conn, *session_id, &exe, pid);
+                    let kind = games::change_session_process(conn, *session_id, &exe, pid, games::now_ms());
                     games::set_session_version(conn, *session_id, game_id, path_of(pid).as_deref());
                     games::remember_executable(conn, game_id, &exe, path_of(pid).as_deref());
-                    self.log.line(format!("  {} now runs as {exe} (pid {pid})", name(game_id)));
+                    // Wording kept: `events_from_log` reads "now runs as".
+                    self.log.line(format!(
+                        "  {} now runs as {exe} (pid {pid}){}",
+                        name(game_id),
+                        if kind == "restart" { ", restarted" } else { "" }
+                    ));
                 }
             }
             Event::Ended { game_id, ended_at } => {
@@ -702,6 +707,12 @@ impl Worker {
                     }
                     self.flush(conn, &mut cap, session_id);
                     if let Some(summary) = self.save_summaries(conn, &cap, session_id) {
+                        // Menus / idle time out of the summary (re-scores the stored session).
+                        let idle = crate::idle::mark(conn, session_id).unwrap_or_else(|e| {
+                            self.log.line(format!("Could not check for menu / idle time: {e}"));
+                            0
+                        });
+                        let summary = if idle > 0 { games::rescored_summary(conn, session_id, summary) } else { summary };
                         status = if summary.frames_presented > 0 {
                             self.log.line(format!(
                                 "  {} frames: avg {:.1} fps, 1% low {:.1}, 0.1% low {:.1}, {} stutter(s), {}",
@@ -714,6 +725,9 @@ impl Worker {
                             ));
                             if summary.late_frames > 0 {
                                 self.log.line(format!("  {} frame(s) arrived after their second closed, left out", summary.late_frames));
+                            }
+                            if idle > 0 {
+                                self.log.line(format!("  Menu or idle: {idle} s left out of the stats"));
                             }
                             if let Some(report) = timing {
                                 self.log.line(format!("  Frame timing: {report}"));

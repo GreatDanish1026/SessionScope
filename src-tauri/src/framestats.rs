@@ -97,6 +97,47 @@ pub struct Frame {
     pub generated: bool,
 }
 
+/// A present this soon after the previous one, with almost no CPU work, is
+/// a frame generator handing over a frame, not the game rendering one.
+const HANDOVER_MS: f64 = 2.0;
+
+/// Which of a second's frames (one swap chain, in order) were generated.
+/// PresentMon marks Intel and AMD frame generation itself; DLSS Frame
+/// Generation (Streamline) it shows as ordinary frames. Those are told by
+/// their pattern: each of the game's frames is followed by one to three
+/// presents within 2 ms with almost no CPU time (0.25 ms apart, 0.05 ms
+/// CPU), so in a second where at least a quarter of the presents are such
+/// hand-overs, never more than three in a row, between frames that took the
+/// game real time (median 2.5 ms or more and 4x longer), they are generated.
+/// A menu at 2000 fps has every present quick, so none count.
+pub fn generated_frames(main: &[&Frame]) -> Vec<bool> {
+    if main.iter().any(|f| f.generated) {
+        return main.iter().map(|f| f.generated).collect();
+    }
+    let quick: Vec<bool> =
+        main.iter().map(|f| f.frame_ms < HANDOVER_MS && f.cpu_busy_ms.is_none_or(|c| c < 1.0)).collect();
+    let n_quick = quick.iter().filter(|q| **q).count();
+    let none = vec![false; main.len()];
+    if n_quick * 4 < main.len() || n_quick == main.len() {
+        return none;
+    }
+    let mut run = 0;
+    for q in &quick {
+        run = if *q { run + 1 } else { 0 };
+        if run > 3 {
+            return none;
+        }
+    }
+    let mut real: Vec<f64> = main.iter().zip(&quick).filter(|(_, q)| !**q).map(|(f, _)| f.frame_ms).collect();
+    real.sort_by(f64::total_cmp);
+    let real_p50 = real[real.len() / 2];
+    let quick_max = main.iter().zip(&quick).filter(|(_, q)| **q).map(|(f, _)| f.frame_ms).fold(0.0, f64::max);
+    if real_p50 < 2.5 || real_p50 < quick_max * 4.0 {
+        return none;
+    }
+    quick
+}
+
 fn number(fields: &[&str], index: Option<usize>) -> Option<f64> {
     let v: f64 = fields.get(index?)?.trim().parse().ok()?;
     v.is_finite().then_some(v)
@@ -149,6 +190,8 @@ pub struct SecondSample {
     pub stutters: u32,
     /// Loading / not gameplay (see `loading_flags`): left out of the summary.
     pub loading: bool,
+    /// Generated frames in this second (`generated_frames`).
+    pub generated: u32,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -656,19 +699,23 @@ impl SessionFrames {
         let mut cpu = Mean::default();
         let mut gpu = Mean::default();
         let mut gpu_busy = Mean::default();
-        for f in &main {
+        let generated = generated_frames(&main);
+        let generated_count = generated.iter().filter(|g| **g).count() as u32;
+        for (f, generated) in main.iter().zip(&generated) {
             displayed.add(f.displayed_ms);
-            cpu.add(f.cpu_busy_ms);
-            gpu.add(f.gpu_time_ms);
-            gpu_busy.add(f.gpu_busy_ms);
-            self.cpu.add(f.cpu_busy_ms);
-            self.gpu.add(f.gpu_time_ms);
-            self.gpu_busy.add(f.gpu_busy_ms);
             if f.displayed_ms.is_some() {
                 self.displayed += 1;
             }
-            if f.generated {
+            if *generated {
+                // Its CPU and GPU time is the hand-over, not the game's work.
                 self.generated += 1;
+            } else {
+                cpu.add(f.cpu_busy_ms);
+                gpu.add(f.gpu_time_ms);
+                gpu_busy.add(f.gpu_busy_ms);
+                self.cpu.add(f.cpu_busy_ms);
+                self.gpu.add(f.gpu_time_ms);
+                self.gpu_busy.add(f.gpu_busy_ms);
             }
             if let Some(m) = &f.present_mode {
                 *self.modes.entry(m.clone()).or_default() += 1;
@@ -695,6 +742,7 @@ impl SessionFrames {
             gpu_busy_ms: gpu_busy.get(),
             stutters,
             loading: false,
+            generated: generated_count,
         };
         if let Some(held) = self.held.take() {
             self.commit(held, Some((second, p50 >= LOADING_P50_MS)));
@@ -1059,5 +1107,75 @@ mod tests {
         // Kept as a 1.5 s frame (the second without frames it leaves makes its
         // neighbours count as loading, as before).
         assert!(samples.iter().any(|x| x.frame_max_ms == 1_500.0));
+    }
+
+    #[test]
+    fn dlss_frame_generation_is_told_by_its_handovers() {
+        // Vodka with DLSS FG 2x: each game frame (~27 ms, CPU busy = frame)
+        // is followed 0.25 ms later by the generated one (CPU busy 0.05 ms).
+        let mut frames = Vec::new();
+        for i in 0..36 {
+            let real = 24.0 + (i % 5) as f64;
+            frames.push(Frame { cpu_busy_ms: Some(real - 0.2), gpu_busy_ms: Some(25.0), ..frame(1, "a", 0.0, real) });
+            frames.push(Frame { cpu_busy_ms: Some(0.05), gpu_busy_ms: Some(0.2), ..frame(1, "a", 0.0, 0.25) });
+        }
+        let refs: Vec<&Frame> = frames.iter().collect();
+        let generated = generated_frames(&refs);
+        assert_eq!(generated.iter().filter(|g| **g).count(), 36);
+        assert!(generated.iter().step_by(2).all(|g| !g));
+        // 4x: three hand-overs after each game frame.
+        let mut mfg = Vec::new();
+        for _ in 0..20 {
+            mfg.push(Frame { cpu_busy_ms: Some(30.0), ..frame(1, "a", 0.0, 30.0) });
+            for _ in 0..3 {
+                mfg.push(Frame { cpu_busy_ms: Some(0.05), ..frame(1, "a", 0.0, 0.3) });
+            }
+        }
+        let refs: Vec<&Frame> = mfg.iter().collect();
+        assert_eq!(generated_frames(&refs).iter().filter(|g| **g).count(), 60);
+    }
+
+    #[test]
+    fn fast_menus_and_ordinary_frames_are_not_generated() {
+        // A title screen at 2000 fps: every present quick.
+        let menu: Vec<Frame> = (0..2000).map(|_| Frame { cpu_busy_ms: Some(0.3), ..frame(1, "a", 0.0, 0.5) }).collect();
+        let refs: Vec<&Frame> = menu.iter().collect();
+        assert!(generated_frames(&refs).iter().all(|g| !g));
+        // A steady 60 fps game.
+        let game: Vec<Frame> = (0..60).map(|_| frame(1, "a", 0.0, 16.7)).collect();
+        let refs: Vec<&Frame> = game.iter().collect();
+        assert!(generated_frames(&refs).iter().all(|g| !g));
+        // A few quick presents (a game presenting twice now and then) stay real.
+        let mut odd: Vec<Frame> = (0..60).map(|_| frame(1, "a", 0.0, 16.7)).collect();
+        for i in [5, 20, 40] {
+            odd[i] = Frame { cpu_busy_ms: Some(0.05), ..frame(1, "a", 0.0, 0.3) };
+        }
+        let refs: Vec<&Frame> = odd.iter().collect();
+        assert!(generated_frames(&refs).iter().all(|g| !g));
+    }
+
+    /// SS_CSV=<PresentMon csv> cargo test --lib replay_capture -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn replay_capture() {
+        let text = std::fs::read_to_string(std::env::var("SS_CSV").unwrap()).unwrap();
+        let mut lines = text.lines();
+        let columns = Columns::from_header(lines.next().unwrap().trim_start_matches('\u{feff}')).unwrap();
+        let mut sf = SessionFrames::new(0);
+        let mut wall = None;
+        for line in lines {
+            if let Some(f) = parse_row(&columns, line) {
+                let w = *wall.get_or_insert(f.time_ms as i64) ;
+                let t = f.time_ms as i64 - w;
+                sf.push(f, t);
+            }
+        }
+        sf.close_all();
+        for s in sf.take_samples() {
+            println!("{:>3} s  frames {:>3}  generated {:>3}  fps {:>6.1}  p50 {:>5.1} ms  cpu busy {:>5.1?}  gpu busy {:>5.1?}  loading {}",
+                s.t_ms / 1000, s.frames, s.generated, s.fps, s.frame_p50_ms, s.cpu_busy_ms, s.gpu_busy_ms, s.loading);
+        }
+        let sum = sf.summary();
+        println!("presented {} generated {} avg {:?}", sum.frames_presented, sum.frames_generated, sum.avg_fps);
     }
 }

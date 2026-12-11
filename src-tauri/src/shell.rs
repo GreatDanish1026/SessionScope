@@ -160,6 +160,19 @@ pub mod autostart {
         pub minimized: bool,
         /// Registered for another copy of SessionScope (moved or other build).
         pub other_exe: bool,
+        /// That other copy's exe is gone (SessionScope moved): the entry can
+        /// follow this copy. A copy that still exists keeps the entry.
+        pub other_exe_missing: bool,
+    }
+
+    /// The exe path in a Run value: `"C:\path\app.exe" --minimized`.
+    pub(crate) fn registered_exe(value: &str) -> Option<&str> {
+        let v = value.trim();
+        match v.strip_prefix('"') {
+            Some(rest) => rest.split('"').next(),
+            None => v.split_whitespace().next(),
+        }
+        .filter(|p| !p.is_empty())
     }
 
     fn command(minimized: bool) -> Result<String, String> {
@@ -179,13 +192,15 @@ pub mod autostart {
             .and_then(|k| k.get_value(VALUE))
             .ok();
         match value {
-            None => State { enabled: false, minimized: true, other_exe: false },
+            None => State { enabled: false, minimized: true, other_exe: false, other_exe_missing: false },
             Some(v) => {
                 let exe = std::env::current_exe().map(|p| p.display().to_string().to_lowercase()).unwrap_or_default();
+                let other_exe = !v.to_lowercase().contains(&exe);
                 State {
                     enabled: true,
                     minimized: v.contains(super::MINIMIZED_ARG),
-                    other_exe: !v.to_lowercase().contains(&exe),
+                    other_exe,
+                    other_exe_missing: other_exe && registered_exe(&v).is_some_and(|p| !std::path::Path::new(p).exists()),
                 }
             }
         }
@@ -210,7 +225,7 @@ pub mod autostart {
 
     #[cfg(not(windows))]
     pub fn state() -> State {
-        State { enabled: false, minimized: true, other_exe: false }
+        State { enabled: false, minimized: true, other_exe: false, other_exe_missing: false }
     }
 
     #[cfg(not(windows))]
@@ -385,6 +400,17 @@ pub fn set_tooltip(app: &AppHandle, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_values_give_their_exe() {
+        use autostart::registered_exe;
+        assert_eq!(
+            registered_exe(r#""C:\Users\a\AppData\Local\SessionScope\sessionscope.exe" --minimized"#),
+            Some(r"C:\Users\a\AppData\Local\SessionScope\sessionscope.exe")
+        );
+        assert_eq!(registered_exe(r"C:\Tools\sessionscope.exe --minimized"), Some(r"C:\Tools\sessionscope.exe"));
+        assert_eq!(registered_exe("  "), None);
+    }
 
     #[test]
     fn session_end_text_skips_short_sessions_and_reads_well() {

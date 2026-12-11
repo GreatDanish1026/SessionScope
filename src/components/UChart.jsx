@@ -50,7 +50,7 @@ export function niceScale(max) {
   return { top: max, step: max / 4 };
 }
 
-export default function UChart({ x, series, height = 150, syncKey, yRange, unit = "", showXAxis = false, shade, log = false }) {
+export default function UChart({ x, series, height = 150, syncKey, yRange, unit = "", showXAxis = false, shade, marks, log = false }) {
   const box = useRef(null);
   const plot = useRef(null);
 
@@ -90,6 +90,26 @@ export default function UChart({ x, series, height = 150, syncKey, yRange, unit 
               }
             });
             if (start != null) flush(shade.length - 1);
+            ctx.restore();
+          },
+        ],
+        // Events (game restarts): a dashed line through the plot.
+        draw: [
+          (u) => {
+            if (!marks?.length) return;
+            const { ctx } = u;
+            const { top, height: h } = u.bbox;
+            ctx.save();
+            ctx.strokeStyle = cssVar("var(--color-ink-3)") || "#888";
+            ctx.lineWidth = 1 * devicePixelRatio;
+            ctx.setLineDash([4 * devicePixelRatio, 4 * devicePixelRatio]);
+            for (const m of marks) {
+              const px = Math.round(u.valToPos(m.x, "x", true)) + 0.5;
+              ctx.beginPath();
+              ctx.moveTo(px, top);
+              ctx.lineTo(px, top + h);
+              ctx.stroke();
+            }
             ctx.restore();
           },
         ],
@@ -157,7 +177,7 @@ export default function UChart({ x, series, height = 150, syncKey, yRange, unit 
       plot.current?.destroy();
       plot.current = null;
     };
-  }, [x, series, height, syncKey, yRange, unit, showXAxis, shade, log]);
+  }, [x, series, height, syncKey, yRange, unit, showXAxis, shade, marks, log]);
 
   return <div ref={box} className="uchart w-full" />;
 }

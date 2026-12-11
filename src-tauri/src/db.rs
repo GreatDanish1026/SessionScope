@@ -181,10 +181,26 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE samples ADD COLUMN process_read_mbps REAL;
     "#,
+    // 14: menus and idle time left out of the summary (samples.loading = 2;
+    // stored sessions are marked by `idle::mark_all` after this runs), and
+    // generated frames per second (DLSS Frame Generation told by its pattern),
+    // and events in a session (the game restarting or switching process)
+    r#"
+    ALTER TABLE samples ADD COLUMN generated INTEGER;
+    CREATE TABLE session_events (
+        session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        t_ms       INTEGER NOT NULL,                -- from the session start
+        kind       TEXT    NOT NULL,                -- restart | switch
+        detail     TEXT,                            -- the new process name
+        from_exe   TEXT,                            -- the one before it
+        PRIMARY KEY (session_id, t_ms, kind)
+    ) WITHOUT ROWID;
+    "#,
 ];
 
 const LOADING_MIGRATION: i64 = 7;
 const OFF_SCREEN_MIGRATION: i64 = 10;
+const IDLE_MIGRATION: i64 = 14;
 
 /// Repairs sessions recorded by 1.0.0:
 /// - A "frame" over a second long in a second whose previous second was
@@ -414,6 +430,9 @@ fn migrate(conn: &mut Connection) -> Result<(), String> {
         }
         if version == OFF_SCREEN_MIGRATION {
             repair_off_screen(&tx).map_err(|e| format!("Repairing off-screen frame times failed: {e}"))?;
+        }
+        if version == IDLE_MIGRATION {
+            crate::idle::mark_all(&tx).map_err(|e| format!("Leaving menus and idle time out failed: {e}"))?;
         }
         tx.pragma_update(None, "user_version", version)
             .map_err(|e| format!("Could not record migration {version}: {e}"))?;

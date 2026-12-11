@@ -15,7 +15,7 @@ const num = (v, d = 0) =>
 const longDate = (ms) =>
   new Date(ms).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
-// Bottleneck classes: validated categorical set (aqua / orange / blue) + neutral.
+// Bottleneck classes: validated categorical set (aqua / orange / magenta / blue) + neutral.
 /** Colour of a setup item's family (the dot; text stays ink). */
 function setupColor(name) {
   if (name.startsWith("DLSS")) return "#76b900";
@@ -51,6 +51,7 @@ function SetupChips({ setup }) {
 export const LIMITS = {
   gpu: { label: "GPU-limited", color: "var(--color-series-3)", text: "The graphics card was the limit: lower resolution, upscaling or GPU-heavy settings raise FPS." },
   cpu: { label: "CPU-limited", color: "var(--color-series-2)", text: "The game's CPU work set the pace while the GPU waited: lower CPU-heavy settings (crowds, draw distance, physics) or use frame generation." },
+  both: { label: "CPU + GPU", color: "var(--color-series-5)", text: "The CPU and the GPU were both busy for the whole frame: the game is balanced on this PC, so easing only one of them gains little. Lower settings that load both, or use frame generation." },
   capped: { label: "Frame cap / V-Sync", color: "var(--color-series-1)", text: "Neither CPU nor GPU was fully busy: a frame-rate cap or V-Sync held the frame rate, so there is headroom." },
   mixed: { label: "Mixed", color: "var(--color-ink-3)", text: "No single limit: the load moved between CPU and GPU." },
 };
@@ -96,7 +97,7 @@ function quantile(values, q) {
 }
 
 function Verdict({ verdict }) {
-  const total = verdict.gpu + verdict.cpu + verdict.capped + verdict.mixed;
+  const total = verdict.gpu + verdict.cpu + (verdict.both ?? 0) + verdict.capped + verdict.mixed;
   if (!verdict.main || !total) {
     return (
       <section className="card px-6 py-5 text-sm text-[var(--color-ink-2)]">
@@ -105,12 +106,17 @@ function Verdict({ verdict }) {
     );
   }
   const main = LIMITS[verdict.main];
-  const parts = ["gpu", "cpu", "capped", "mixed"].filter((k) => verdict[k] > 0);
+  const parts = ["gpu", "cpu", "both", "capped", "mixed"].filter((k) => verdict[k] > 0);
   return (
     <section className="card px-6 py-5">
       <div className="flex items-baseline justify-between gap-4">
         <h2 className="text-sm font-semibold">
-          Mostly {verdict.main === "capped" ? "held by a frame cap or V-Sync" : main.label.replace("Mixed", "mixed")}
+          Mostly{" "}
+          {verdict.main === "capped"
+            ? "held by a frame cap or V-Sync"
+            : verdict.main === "both"
+              ? "at the limit on both CPU and GPU"
+              : main.label.replace("Mixed", "mixed")}
           <span className="ml-2 font-normal text-[var(--color-ink-3)]">
             {Math.round((verdict[verdict.main] / total) * 100)}% of {formatDuration(total * 1000)} rendering
           </span>
@@ -188,6 +194,9 @@ function Timeline({ detail, compare }) {
         values: align(compare.samples.t, compare.samples.fps, xs),
         unit: "fps",
       });
+    } else if (fg && (s.renderedFps ?? []).some((v) => v != null)) {
+      // DLSS Frame Generation: the game's own frames under the presented ones.
+      fpsSeries.push({ label: "Rendered by the game", color: "var(--color-series-4)", values: a(s.renderedFps), unit: "fps" });
     } else if (fg) {
       fpsSeries.push({ label: "Displayed FPS", color: "var(--color-series-4)", values: a(s.displayedFps), unit: "fps" });
     }
@@ -196,6 +205,16 @@ function Timeline({ detail, compare }) {
       limits: a(s.limit),
       loading,
       loadingSeconds: loading.filter(Boolean).length,
+      // Restarts (a launcher hand-over is not marked); those within
+      // 15 s of each other are one relaunch (game, launcher, game again).
+      marks: (detail.events ?? [])
+        .filter((e) => e.kind === "restart")
+        .reduce((out, e) => {
+          const x = Math.round(e.tS);
+          if (!out.length || x - out[out.length - 1].last > 15) out.push({ x, last: x, label: "Game restarted" });
+          else out[out.length - 1].last = x;
+          return out;
+        }, []),
       fps: fpsSeries,
       frametime: [
         { label: "Median frame", color: "var(--metric-frametime)", values: a(s.frameP50Ms), unit: "ms", digits: 1, fill: true },
@@ -223,7 +242,7 @@ function Timeline({ detail, compare }) {
         : null,
       stutterCount: stutterMarks.filter((v) => v != null).length,
     };
-  }, [s, compare, detail.session.framesGenerated]);
+  }, [s, compare, detail.session.framesGenerated, detail.events]);
 
   if (!s.t.length) {
     return <section className="card px-6 py-8 text-sm text-[var(--color-ink-2)]">This session has no per-second data.</section>;
@@ -240,6 +259,17 @@ function Timeline({ detail, compare }) {
               Loading and menus ({formatDuration(model.loadingSeconds * 1000)}), left out of the stats ·{" "}
             </>
           )}
+          {model.marks.length > 0 && (
+            <>
+              <span className="mr-1.5 inline-block w-3.5 border-t border-dashed border-[var(--color-ink-3)] align-middle" />
+              Game restarted at{" "}
+              {model.marks
+                .map((m) => formatClock(m.x))
+                .join(", ")
+                .replace(/, ([^,]*)$/, " and $1")}{" "}
+              ·{" "}
+            </>
+          )}
           Hover any chart: all of them follow the same second.
         </span>
       </div>
@@ -250,30 +280,30 @@ function Timeline({ detail, compare }) {
         <LimitStrip xs={model.xs} limits={model.limits} loading={model.loading} />
       </div>
       <ChartBlock title="Frames per second">
-        <UChart x={model.xs} series={model.fps} syncKey="session" shade={model.loading} />
+        <UChart x={model.xs} series={model.fps} syncKey="session" shade={model.loading} marks={model.marks} />
       </ChartBlock>
       <ChartBlock
         title="Frame time (ms, log scale)"
         note={model.stutterCount ? `${model.stutterCount} second${model.stutterCount === 1 ? "" : "s"} with stutters marked` : "No stutters"}
       >
-        <UChart x={model.xs} series={model.frametime} syncKey="session" yRange={model.ftRange} shade={model.loading} log height={170} />
+        <UChart x={model.xs} series={model.frametime} syncKey="session" yRange={model.ftRange} shade={model.loading} marks={model.marks} log height={170} />
       </ChartBlock>
       <ChartBlock title="GPU load (%)">
-        <UChart x={model.xs} series={model.gpu} syncKey="session" yRange={pct} height={110} shade={model.loading} />
+        <UChart x={model.xs} series={model.gpu} syncKey="session" yRange={pct} height={110} shade={model.loading} marks={model.marks} />
       </ChartBlock>
       <ChartBlock title="CPU load (%)">
-        <UChart x={model.xs} series={model.cpu} syncKey="session" yRange={pct} height={110} shade={model.loading} />
+        <UChart x={model.xs} series={model.cpu} syncKey="session" yRange={pct} height={110} shade={model.loading} marks={model.marks} />
       </ChartBlock>
       <ChartBlock title={model.temp.length > 1 ? "Temperature (°C)" : "GPU temperature (°C)"}>
-        <UChart x={model.xs} series={model.temp} syncKey="session" height={110} shade={model.loading} />
+        <UChart x={model.xs} series={model.temp} syncKey="session" height={110} shade={model.loading} marks={model.marks} />
       </ChartBlock>
       {model.reads && (
         <ChartBlock title="Data read by the game (MB/s)" note="Disk or file cache; bursts at a stutter point to asset streaming">
-          <UChart x={model.xs} series={model.reads} syncKey="session" height={110} shade={model.loading} />
+          <UChart x={model.xs} series={model.reads} syncKey="session" height={110} shade={model.loading} marks={model.marks} />
         </ChartBlock>
       )}
       <ChartBlock title="Memory (GB)">
-        <UChart x={model.xs} series={model.memory} syncKey="session" height={110} showXAxis shade={model.loading} />
+        <UChart x={model.xs} series={model.memory} syncKey="session" height={110} showXAxis shade={model.loading} marks={model.marks} />
       </ChartBlock>
     </section>
   );
@@ -299,7 +329,7 @@ function Hitches({ detail }) {
         Stutters close together (within 3 s) form one hitch; the ones with the most stutters come first. Loading screens are
         left out.{" "}
         {reads
-          ? "A burst of data read just before or during a hitch points to asset streaming; none points to shader compiling or the game's own work."
+          ? "Each stutter is checked for a burst of data read in the 2 s before to 1 s after it: when half or more had one, the hitch points to asset streaming; otherwise to shader compiling or the game's own work."
           : "Sessions from SessionScope 1.2.0 on also show whether the game was reading data at each hitch."}
       </p>
       <div
@@ -338,7 +368,11 @@ function Hitches({ detail }) {
                     <span className="text-[var(--color-ink-2)]">
                       {cause.label}
                       {r.cause === "reads" && ` (${num(r.readPeakMbps)} MB/s)`}
-                      <span className="text-[var(--color-ink-3)]"> · {cause.hint}</span>
+                      <span className="text-[var(--color-ink-3)]">
+                        {" "}
+                        · {r.readStutters != null ? `${r.readStutters} of ${r.stutters} near a read burst · ` : ""}
+                        {cause.hint}
+                      </span>
                     </span>
                   </>
                 ) : (
@@ -563,6 +597,8 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
   const s = detail.session;
   const durationMs = (s.endedAt ?? Date.now()) - s.startedAt;
   const fg = (s.framesGenerated ?? 0) > 0;
+  // The game's own frame rate: presents less generated frames.
+  const renderedFps = fg && s.avgFps != null ? s.avgFps * (1 - s.framesGenerated / Math.max(1, s.framesPresented)) : null;
   const playHours = Math.max(0, durationMs - (s.loadingMs ?? 0)) / 3_600_000;
   const game = { id: s.gameId, name: s.gameName, store: s.store, coverPath: s.coverPath, artVersion: s.artVersion };
 
@@ -622,14 +658,21 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
         </section>
       ) : (
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-[repeat(5,minmax(0,1fr))_minmax(0,1.45fr)]">
-          <StatTile icon={Gauge} color="var(--metric-fps)" label="Average FPS" value={num(s.avgFps)} unit="fps" detail={`${num(s.framesPresented)} frames`} />
+          <StatTile
+            icon={Gauge}
+            color="var(--metric-fps)"
+            label="Average FPS"
+            value={num(s.avgFps)}
+            unit="fps"
+            detail={renderedFps != null ? `${num(renderedFps)} fps rendered` : `${num(s.framesPresented)} frames`}
+          />
           <StatTile
             icon={TrendingDown}
             color="var(--metric-frametime)"
             label="1% low"
             value={num(s.low1pctFps)}
             unit="fps"
-            detail={s.loadingMs ? `${formatDuration(s.loadingMs)} loading left out` : undefined}
+            detail={s.loadingMs ? `${formatDuration(s.loadingMs)} loading and menus left out` : undefined}
           />
           <StatTile icon={TrendingDown} color="var(--metric-frametime)" label="0.1% low" value={num(s.low01pctFps)} unit="fps" />
           <StatTile icon={Timer} color="var(--metric-frametime)" label="99th pct frame" value={num(s.p99FrameMs, 1)} unit="ms" />
@@ -647,7 +690,7 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
               label="Frame generation"
               value={num((s.framesGenerated / Math.max(1, s.framesPresented)) * 100)}
               unit="% generated"
-              detail={`${num(s.framesDisplayed)} displayed`}
+              detail={renderedFps != null ? `game renders ~${num(renderedFps)} fps` : `${num(s.framesDisplayed)} displayed`}
             />
           ) : (
             <StatTile
