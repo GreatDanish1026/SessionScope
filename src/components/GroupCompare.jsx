@@ -20,19 +20,26 @@ function label(k) {
       return `Steam build ${k.value}`;
     case "driver":
       return `Driver ${k.value}`;
+    case "setup":
+      return k.without ? `Without ${k.value}` : `With ${k.value}`;
+    case "setup_version":
+      return k.value;
     default:
       return k.value;
   }
 }
 
-/** Before and after: the most-used tag against the rest, else the last two versions, builds or drivers. */
+/** Before and after: the most-used tag against the rest, then a setup item
+ * (ReShade, DLSS ...) with and without, else the last two of a kind. */
 function defaults(options) {
-  const tagged = options.filter((o) => o.key.kind === "tag" && !o.key.without);
-  for (const t of [...tagged].sort((x, y) => y.sessions - x.sessions)) {
-    const rest = options.find((o) => o.key.kind === "tag" && o.key.without && o.key.value === t.key.value);
-    if (rest) return [rest.key, t.key];
+  for (const kind of ["tag", "setup"]) {
+    const withs = options.filter((o) => o.key.kind === kind && !o.key.without);
+    for (const t of [...withs].sort((x, y) => y.sessions - x.sessions)) {
+      const rest = options.find((o) => o.key.kind === kind && o.key.without && o.key.value === t.key.value);
+      if (rest) return [rest.key, t.key];
+    }
   }
-  for (const kind of ["version", "build", "driver"]) {
+  for (const kind of ["setup_version", "version", "build", "driver"]) {
     const list = options.filter((o) => o.key.kind === kind);
     if (list.length >= 2) return [list[list.length - 2].key, list[list.length - 1].key];
   }
@@ -132,7 +139,7 @@ export default function GroupCompare({ gameId }) {
         <div>
           <h2 className="text-sm font-semibold">Before and after</h2>
           <p className="text-xs text-[var(--color-ink-3)]">
-            Two groups of sessions side by side: by tag, game version, Steam build or GPU driver. Lows are the
+            Two groups of sessions side by side: by tag, setup (upscaler, mods), game version, Steam build or GPU driver. Lows are the
             group's own (all its frames together); loading screens are left out.
           </p>
         </div>

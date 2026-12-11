@@ -282,6 +282,10 @@ pub fn remember_executable(conn: &Connection, game_id: i64, exe: &str, path: Opt
 
 // ---------------------------------------------------------------- sessions
 
+/// Highest session number ever handed out (setting): numbers of deleted
+/// sessions are never reused, so the log stays unambiguous.
+pub const LAST_SESSION_ID: &str = "last_session_id";
+
 pub fn start_session(
     conn: &Connection,
     game_id: i64,
@@ -289,13 +293,43 @@ pub fn start_session(
     exe: &str,
     pid: u32,
 ) -> Result<i64, String> {
-    conn.query_row(
-        "INSERT INTO sessions (game_id, started_at, state, exe_name, process_id)
-         VALUES (?1, ?2, 'active', ?3, ?4) RETURNING id",
-        params![game_id, started_at, exe, pid],
-        |r| r.get(0),
+    let max: i64 = conn
+        .query_row("SELECT COALESCE(MAX(id), 0) FROM sessions", [], |r| r.get(0))
+        .map_err(sql_err("Could not start session"))?;
+    let id = max.max(get_setting::<i64>(conn, LAST_SESSION_ID).unwrap_or(0)) + 1;
+    conn.execute(
+        "INSERT INTO sessions (id, game_id, started_at, state, exe_name, process_id)
+         VALUES (?1, ?2, ?3, 'active', ?4, ?5)",
+        params![id, game_id, started_at, exe, pid],
     )
-    .map_err(sql_err("Could not start session"))
+    .map_err(sql_err("Could not start session"))?;
+    set_setting(conn, LAST_SESSION_ID, &id)?;
+    Ok(id)
+}
+
+/// Raises the session-number floor once, for databases from before it was
+/// kept: the activity log names sessions that may since have been deleted.
+pub fn seed_session_floor(conn: &Connection, log_files: &[std::path::PathBuf]) {
+    if get_setting::<i64>(conn, LAST_SESSION_ID).is_some() {
+        return;
+    }
+    let mut highest: i64 = conn.query_row("SELECT COALESCE(MAX(id), 0) FROM sessions", [], |r| r.get(0)).unwrap_or(0);
+    for file in log_files {
+        if let Ok(text) = std::fs::read_to_string(file) {
+            highest = highest.max(highest_logged_session(&text));
+        }
+    }
+    let _ = set_setting(conn, LAST_SESSION_ID, &highest);
+}
+
+/// Highest N in "session N" / "Session N deleted" lines of the activity log.
+fn highest_logged_session(text: &str) -> i64 {
+    text.to_lowercase()
+        .split("session ")
+        .skip(1)
+        .filter_map(|rest| rest.split(|c: char| !c.is_ascii_digit()).next()?.parse::<i64>().ok())
+        .max()
+        .unwrap_or(0)
 }
 
 pub fn update_session_process(conn: &Connection, session_id: i64, exe: &str, pid: u32) {
@@ -507,6 +541,40 @@ pub fn set_session_version(conn: &Connection, session_id: i64, game_id: i64, exe
         "UPDATE sessions SET game_version = COALESCE(?2, game_version), game_build = COALESCE(?3, game_build) WHERE id = ?1",
         params![session_id, exe_version, build],
     );
+}
+
+/// Adds what a scan of the game's modules found (items stay once seen).
+pub fn add_session_setup(conn: &Connection, session_id: i64, items: &[crate::setup::Item]) {
+    for item in items {
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO session_setup (session_id, name, version) VALUES (?1, ?2, ?3)",
+            params![session_id, item.name, item.version.clone().unwrap_or_default()],
+        );
+    }
+    let _ = conn.execute("UPDATE sessions SET setup_scanned = 1 WHERE id = ?1", [session_id]);
+}
+
+/// A session's setup; None when it was never scanned (older sessions,
+/// processes Windows would not let us read).
+pub fn session_setup(conn: &Connection, session_id: i64) -> Option<Vec<crate::setup::Item>> {
+    let scanned: bool = conn
+        .query_row("SELECT COALESCE(setup_scanned, 0) FROM sessions WHERE id = ?1", [session_id], |r| r.get(0))
+        .unwrap_or(false);
+    if !scanned {
+        return None;
+    }
+    let mut stmt = conn
+        .prepare("SELECT name, version FROM session_setup WHERE session_id = ?1 ORDER BY name, version")
+        .ok()?;
+    let items = stmt
+        .query_map([session_id], |r| {
+            let version: String = r.get(1)?;
+            Ok(crate::setup::Item { name: r.get(0)?, version: (!version.is_empty()).then_some(version) })
+        })
+        .ok()?
+        .filter_map(Result::ok)
+        .collect();
+    Some(items)
 }
 
 pub fn set_capture_status(conn: &Connection, session_id: i64, status: &str) {
@@ -790,6 +858,29 @@ mod tests {
             exe_hints: vec![exe.into()],
             ignored_by_default: false,
         }
+    }
+
+    #[test]
+    fn session_numbers_are_never_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = db::open(&dir.path().join("t.db")).unwrap();
+        let index = sync_library(&mut conn, &scan(vec![game("1", "a.exe")])).unwrap();
+        let g = index[0].game_id;
+        let a = start_session(&conn, g, 0, "a.exe", 1).unwrap();
+        let b = start_session(&conn, g, 10, "a.exe", 1).unwrap();
+        conn.execute("DELETE FROM sessions WHERE id = ?1", [b]).unwrap();
+        let c = start_session(&conn, g, 20, "a.exe", 1).unwrap();
+        assert_eq!((a, b, c), (1, 2, 3));
+
+        // An older database: the floor comes from the log once.
+        conn.execute("DELETE FROM settings WHERE key = ?1", [LAST_SESSION_ID]).unwrap();
+        let log = dir.path().join("sessionscope.log");
+        std::fs::write(&log, "x  Game started: G (g.exe, pid 1) session 96\nx  Session 109 deleted\nx  Game ended: G session 41\n").unwrap();
+        seed_session_floor(&conn, &[log.clone(), dir.path().join("missing.log")]);
+        assert_eq!(start_session(&conn, g, 30, "a.exe", 1).unwrap(), 110);
+        std::fs::write(&log, "session 500").unwrap();
+        seed_session_floor(&conn, &[log]); // already seeded: unchanged
+        assert_eq!(start_session(&conn, g, 40, "a.exe", 1).unwrap(), 111);
     }
 
     #[test]

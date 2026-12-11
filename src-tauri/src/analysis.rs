@@ -40,6 +40,8 @@ pub struct SessionInfo {
     pub gpu_driver: Option<String>,
     pub game_version: Option<String>,
     pub game_build: Option<String>,
+    /// Upscalers and mods the game loaded; None when never scanned.
+    pub setup: Option<Vec<crate::setup::Item>>,
     pub cpu_name: Option<String>,
     pub capture_status: Option<String>,
     pub avg_cpu_busy_ms: Option<f64>,
@@ -312,10 +314,13 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
                     avg_gpu_busy_ms: r.get(43)?,
                     game_version: r.get(44)?,
                     game_build: r.get(45)?,
+                    setup: None,
                 })
             },
         )
         .map_err(sql_err("Could not load the session"))?;
+    let mut session = session;
+    session.setup = crate::games::session_setup(conn, session_id);
 
     let mut samples = Samples::default();
     {

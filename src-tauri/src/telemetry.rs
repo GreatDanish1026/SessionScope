@@ -22,6 +22,8 @@ pub struct GpuReading {
     pub temp_c: Option<f64>,
     pub power_w: Option<f64>,
     pub vram_used_mb: Option<f64>,
+    /// The GPU's own (dedicated) memory.
+    pub vram_total_mb: Option<f64>,
     pub fan_pct: Option<f64>,
     /// NVML clock-event (throttle) reason bits; 0 = running free.
     pub throttle: Option<u64>,
@@ -35,6 +37,7 @@ pub struct SystemReading {
     /// CPU temperature from the sensor helper (None when it is not set up).
     pub cpu_temp_c: Option<f64>,
     pub ram_used_mb: Option<f64>,
+    pub ram_total_mb: Option<f64>,
     pub gpu: GpuReading,
     /// The GPU these readings are from, and "NVML" or "Windows".
     pub gpu_name: Option<String>,
@@ -212,9 +215,11 @@ impl Telemetry {
             Some(GpuChoice { nvml_index: Some(i), .. }) => self.nvml.as_ref().map(|n| n.read(*i)).unwrap_or_default(),
             Some(GpuChoice { luid: Some(luid), .. }) => {
                 let perf = self.windows.perf(*luid);
+                let vram_total_mb = self.windows.adapters.iter().find(|a| a.luid == *luid).map(|a| a.dedicated_mb).filter(|mb| *mb > 0.0);
                 GpuReading {
                     pct: usage.load_pct.get(luid).copied(),
                     vram_used_mb: usage.vram_mb.get(luid).copied(),
+                    vram_total_mb,
                     temp_c: perf.temp_c,
                     mem_clock_mhz: perf.mem_clock_mhz,
                     ..Default::default()
@@ -227,6 +232,7 @@ impl Telemetry {
             cpu_max_core_pct,
             cpu_temp_c: self.sensors.read().filter(|r| r.age_ms < 3000).and_then(|r| r.cpu_c),
             ram_used_mb: cpu::ram_used_mb(),
+            ram_total_mb: cpu::ram_total_mb(),
             gpu,
             gpu_name: choice.map(|c| c.name.clone()),
             gpu_source: choice.map(|c| c.source.to_string()),
@@ -390,6 +396,19 @@ mod cpu {
         let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
         (ok != 0).then(|| (status.ullTotalPhys - status.ullAvailPhys) as f64 / 1_048_576.0)
     }
+
+    /// Installed memory (what the PC is sold with, as Task Manager's header
+    /// shows), else what Windows can use.
+    pub fn ram_total_mb() -> Option<f64> {
+        let mut kb = 0u64;
+        if unsafe { windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory(&mut kb) } != 0 && kb > 0 {
+            return Some(kb as f64 / 1024.0);
+        }
+        let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+        (ok != 0).then(|| status.ullTotalPhys as f64 / 1_048_576.0)
+    }
 }
 
 #[cfg(not(windows))]
@@ -407,6 +426,9 @@ mod cpu {
         }
     }
     pub fn ram_used_mb() -> Option<f64> {
+        None
+    }
+    pub fn ram_total_mb() -> Option<f64> {
         None
     }
 }
@@ -607,13 +629,15 @@ mod nvml {
                 };
                 let mut util = Utilization::default();
                 let mut memory = Memory::default();
+                let memory_ok = (api.memory)(d, &mut memory) == 0;
                 GpuReading {
                     pct: ((api.utilization)(d, &mut util) == 0).then_some(util.gpu as f64),
                     clock_mhz: u32_of(&|p| (api.clock)(d, 0, p)),
                     mem_clock_mhz: u32_of(&|p| (api.clock)(d, 2, p)),
                     temp_c: u32_of(&|p| (api.temperature)(d, 0, p)),
                     power_w: u32_of(&|p| (api.power)(d, p)).map(|mw| mw / 1000.0),
-                    vram_used_mb: ((api.memory)(d, &mut memory) == 0).then(|| memory.used as f64 / 1_048_576.0),
+                    vram_used_mb: memory_ok.then(|| memory.used as f64 / 1_048_576.0),
+                    vram_total_mb: (memory_ok && memory.total > 0).then(|| memory.total as f64 / 1_048_576.0),
                     fan_pct: api.fan.and_then(|f| u32_of(&|p| f(d, p))),
                     throttle: api.throttle.and_then(|f| {
                         let mut v = 0u64;
@@ -700,5 +724,22 @@ mod tests {
             let s = t.system(&[pid]);
             eprintln!("{:?} {:?}: {:?}", s.gpu_name, s.gpu_source, s.gpu);
         }
+    }
+}
+
+#[cfg(test)]
+mod real_totals {
+    /// cargo test --lib real_memory_totals -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_memory_totals() {
+        let mut t = super::Telemetry::new();
+        let _ = t.system(&[]);
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        let r = t.system(&[]);
+        println!(
+            "GPU {:?} ({:?}): VRAM {:?} / {:?} MB; RAM {:?} / {:?} MB",
+            r.gpu_name, r.gpu_source, r.gpu.vram_used_mb, r.gpu.vram_total_mb, r.ram_used_mb, r.ram_total_mb
+        );
     }
 }

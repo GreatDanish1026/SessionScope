@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, ArrowUpCircle, BellRing, CheckCircle2, Database, ExternalLink, FileText, FolderOpen, Code, Loader2, MonitorUp, Pause, Play, ShieldCheck, Thermometer } from "lucide-react";
+import { AlertTriangle, ArrowUpCircle, Sparkles, BellRing, CheckCircle2, Database, ExternalLink, FileText, FolderOpen, Code, Loader2, MonitorUp, Pause, Play, ShieldCheck, Thermometer } from "lucide-react";
 
 import { formatWhen } from "../lib/format";
 import {
   getCpuTempStatus,
+  getReleaseNotes,
   getGpuSources,
   getDataInfo,
   joinPerfLogUsers,
@@ -20,6 +21,7 @@ import {
   testNotification,
 } from "../services/app";
 import OverlaySettings from "./OverlaySettings";
+import WhatsNew from "../components/WhatsNew";
 import { installUpdate } from "../services/updates";
 
 export function Toggle({ checked, onChange, disabled }) {
@@ -338,6 +340,12 @@ const CREDITS = [
   ["PawnIO modules", "namazso", "LGPL-2.1", "CPU temperature"],
 ];
 
+/** The bold titles of changelog bullets ("- **Title:** text"), else the text. */
+function headlines(body) {
+  const titles = [...body.matchAll(/^- \*\*([^*]+?):?\*\*/gm)].map((m) => m[1]);
+  return titles.length ? titles.join(" · ") : body;
+}
+
 function Updates({ updates, liveCount }) {
   const { update, checking, lastError, checkedAt, failed, checkNow } = updates;
   const [progress, setProgress] = useState(null);
@@ -373,7 +381,7 @@ function Updates({ updates, liveCount }) {
         <div className="mt-0.5 text-xs text-[var(--color-ink-3)]">{detail}</div>
         {(error || (update?.body && !installing)) && (
           <div className="mt-1 text-xs" style={{ color: error ? "var(--color-critical)" : "var(--color-ink-2)" }}>
-            {error || update.body}
+            {error || headlines(update.body)}
           </div>
         )}
       </div>
@@ -401,6 +409,8 @@ function Updates({ updates, liveCount }) {
 }
 
 function About({ status, onError, updates, liveCount }) {
+  const [notes, setNotes] = useState(null);
+  const showNotes = () => getReleaseNotes().then((n) => (n ? setNotes(n) : onError("No notes for this version.")), (e) => onError(String(e)));
   return (
     <section className="card overflow-hidden">
       <div className="flex items-center gap-5 border-b border-[var(--color-hairline)] p-6">
@@ -420,6 +430,12 @@ function About({ status, onError, updates, liveCount }) {
       <Updates updates={updates} liveCount={liveCount} />
       <div className="p-6">
         <div className="flex flex-wrap gap-2">
+          <button
+            onClick={showNotes}
+            className="flex items-center gap-2 rounded-lg bg-[var(--color-raised)] px-3 py-2 text-sm hover:bg-[var(--color-axis)]"
+          >
+            <Sparkles size={15} color="var(--color-accent)" /> What's new
+          </button>
           <LinkButton icon={FolderOpen} label="Open data folder" target="data" onError={onError} />
           <LinkButton icon={FileText} label="Show log file" target="log" onError={onError} />
           <LinkButton icon={ExternalLink} label="Releases" target="releases" onError={onError} />
@@ -455,6 +471,7 @@ function About({ status, onError, updates, liveCount }) {
           releases) and cover art from Steam's store (game names only, only while that setting is on).
         </p>
       </div>
+      {notes && <WhatsNew whatsNew={notes} afterUpdate={false} onClose={() => setNotes(null)} />}
     </section>
   );
 }

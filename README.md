@@ -59,6 +59,7 @@ Uninstall from Windows Settings → Apps. The uninstaller asks whether to delete
 - Compare with another session of the same game, and add notes and tags (e.g. "DLSS Quality", "new driver").
 - Before and after on the game page: sessions with a tag against those without, or one game version, Steam build or driver against another, with the group's own lows, stutters per hour and limit.
 - Each session records the game's version (and Steam build) next to the GPU driver version, so a change can be traced to a game or driver update.
+- Each session also lists the upscalers, frame generation and mods the game loaded (DLSS / Frame Generation / Ray Reconstruction, FSR, XeSS, ReShade and its add-ons, RenoDX, REFramework, UE4SS, OptiScaler, Special K, ASI mods) with their versions, read from the DLLs in the game's process. Before and after can split sessions by them. Games whose process Windows won't let SessionScope read (some anti-cheat) record nothing.
 - Loading screens and menus are detected and left out of the lows, stutters and average.
 - Export one session or all of them as CSV (per second) or JSON (per second plus the frame-time histogram).
 - A Windows notification after each session of a minute or more sums it up (average, 1% low, stutters); click it to open the session.
@@ -82,14 +83,14 @@ Windows gives normal programs no CPU temperature, so SessionScope reads it throu
 
 - SessionScope draws the overlay in its own see-through window: nothing is injected into the game and no other software is needed. It stays on top, ignores the mouse, never takes focus and is left out of Alt+Tab.
 - It appears while a logged game is the foreground window and hides when you switch away. Ctrl+Shift+F10 (changeable) turns it on and off.
-- Shows live FPS and frame time, the 1% low, a frame-time graph with spikes marked, GPU load / temperature / power, CPU load, temperature and busiest core, VRAM and RAM. The background is fully transparent by default; text has a crisp dark outline so it reads on bright and dark scenes. An optional backdrop can be raised in Settings.
+- Shows live FPS and frame time, the 1% low, a frame-time graph with spikes marked, GPU load / temperature / power, CPU load, temperature and busiest core, VRAM and RAM as used / total. The background is fully transparent by default; text has a crisp dark outline so it reads on bright and dark scenes. An optional backdrop can be raised in Settings.
 - Positions: the four corners (full card or compact line) or centered along the top or bottom edge (one line). Size, metrics and backdrop are set in Settings, with a live preview.
 - Works in borderless and windowed games, the usual mode for DX12. Exclusive fullscreen cannot show another window on top; Home says so for such a game. Tested with Resonance (DX12 borderless): present mode stays Hardware: Independent Flip with the overlay on.
 - Optional: when RTSS is running, Settings offers "Also show in RTSS", which adds SessionScope's numbers to RTSS's on-screen display (that also reaches exclusive-fullscreen games). Off by default; nothing depends on it.
 
 ## Build
 
-Requirements: Rust (stable), Node.js 20+, WebView2 (part of Windows 11). `-Release` signs the installer for the updater with a key in `%USERPROFILE%\.tauri\sessionscope.key` and writes the installer, its signature and `latest.json` to `release\v<version>`.
+Requirements: Rust (stable), Node.js 20+, WebView2 (part of Windows 11). `-Release` signs the installer for the updater with a key in `%USERPROFILE%\.tauri\sessionscope.key` and writes the installer, its signature and `latest.json` to `release\v<version>`. The release notes are the version's section of `CHANGELOG.md` (copied to `notes.md` and into `latest.json`); the app shows the same section once after it updates itself, so a version without a section fails the build and the tests.
 
 ```powershell
 .\build.ps1            # debug build -> src-tauri\target\debug\sessionscope.exe

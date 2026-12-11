@@ -23,6 +23,23 @@ const SCALE = { small: 0.85, medium: 1, large: 1.25 };
 const num = (v, digits = 0) => (v == null || Number.isNaN(v) ? "—" : v.toFixed(digits));
 const gb = (mb) => (mb == null ? "—" : (mb / 1024).toFixed(1));
 
+/** "3.6 / 16 GB": used, and the total when known (whole GB unless small). */
+function Memory({ used, total }) {
+  const t = total == null ? null : total / 1024;
+  return (
+    <span className="tabular font-semibold">
+      {gb(used)}
+      {t != null && (
+        <span>
+          {" / "}
+          {t >= 10 ? Math.round(t) : t.toFixed(1)}
+        </span>
+      )}
+      <Unit>GB</Unit>
+    </span>
+  );
+}
+
 function median(values) {
   if (!values.length) return null;
   const s = [...values].sort((a, b) => a - b);
@@ -233,17 +250,11 @@ function FullLayout({ data, s }) {
           )}
           {s.showMemory && (
             <HardwareRow color="#9a80fb" label="VRAM">
-              <span className="tabular font-semibold">
-                {gb(gpu.vramUsedMb)}
-                <Unit>GB</Unit>
-              </span>
+              <Memory used={gpu.vramUsedMb} total={gpu.vramTotalMb} />
               <span className="ml-auto flex items-center gap-1.5">
                 <Dot color="#22b845" />
                 <Label>RAM</Label>
-                <span className="tabular font-semibold">
-                  {gb(sys.ramUsedMb)}
-                  <Unit>GB</Unit>
-                </span>
+                <Memory used={sys.ramUsedMb} total={sys.ramTotalMb} />
               </span>
             </HardwareRow>
           )}
@@ -343,17 +354,11 @@ function CompactLayout({ data, s, centered }) {
           {sep}
           <Segment color="#9a80fb">
             <Label>VRAM</Label>
-            <span className="tabular font-semibold">
-              {gb(gpu.vramUsedMb)}
-              <Unit>GB</Unit>
-            </span>
+            <Memory used={gpu.vramUsedMb} total={gpu.vramTotalMb} />
           </Segment>
           <Segment color="#22b845">
             <Label>RAM</Label>
-            <span className="tabular font-semibold">
-              {gb(sys.ramUsedMb)}
-              <Unit>GB</Unit>
-            </span>
+            <Memory used={sys.ramUsedMb} total={sys.ramTotalMb} />
           </Segment>
         </>
       )}
@@ -406,7 +411,8 @@ export function sampleData(settings) {
         cpuMaxCorePct: 77,
         cpuTempC: 71,
         ramUsedMb: 20580,
-        gpu: { pct: 91, tempC: 66, powerW: 312, vramUsedMb: 14630 },
+        ramTotalMb: 65536,
+        gpu: { pct: 91, tempC: 66, powerW: 312, vramUsedMb: 14630, vramTotalMb: 16303 },
       },
       process: { cpuPct: 30, ramMb: 5260 },
     },

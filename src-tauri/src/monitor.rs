@@ -21,6 +21,7 @@ use crate::games;
 use crate::library;
 use crate::matcher::Matcher;
 use crate::presentmon;
+use crate::setup;
 use crate::procs;
 use crate::telemetry::{self, HwSample, ProcessReading, SystemReading, Telemetry};
 use crate::tracker::{Event, Observation, Tracker};
@@ -197,6 +198,10 @@ struct ProcInfo {
 
 /// Frame capture for one running game (exists from first sight, before the
 /// session is confirmed, so the first seconds are not lost).
+/// First look at a game's DLLs after it starts, then how often again.
+const SETUP_FIRST: Duration = Duration::from_secs(15);
+const SETUP_EVERY: Duration = Duration::from_secs(60);
+
 struct GameCapture {
     frames: Arc<Mutex<SessionFrames>>,
     capture: Option<Capture>,
@@ -210,6 +215,9 @@ struct GameCapture {
     hw: Option<(SystemReading, ProcessReading)>,
     /// GPU name last written to this session (it follows the GPU in use).
     gpu_recorded: Option<String>,
+    /// Next look at the game's loaded DLLs (setup), and what was logged.
+    setup_at: Instant,
+    setup_logged: Option<Vec<setup::Item>>,
     last_flush: Instant,
     last_summary: Instant,
 }
@@ -228,6 +236,8 @@ impl GameCapture {
             pending_hw: Vec::new(),
             hw: None,
             gpu_recorded: None,
+            setup_at: Instant::now() + SETUP_FIRST,
+            setup_logged: None,
             last_flush: Instant::now(),
             last_summary: Instant::now(),
         }
@@ -271,6 +281,7 @@ impl Worker {
 
         let own_pid = std::process::id();
         let mut detector = candidates::Detector::default();
+        let mut setup_scanner = setup::Scanner::default();
         let mut matcher = Matcher::default();
         let mut tracker = Tracker::new(CONFIRM_MS, GRACE_MS);
         let mut cache: HashMap<u32, ProcInfo> = HashMap::new();
@@ -371,11 +382,27 @@ impl Worker {
                         games::set_session_hardware(&conn, *session_id, hw.gpu.as_deref(), hw.driver.as_deref(), hw.cpu.as_deref());
                         cap.gpu_recorded = hw.gpu.clone();
                     }
+                    // Upscaler and mod DLLs load late (after the menu), so look again now and then.
+                    if Instant::now() >= cap.setup_at && !game.waiting_to_end {
+                        cap.setup_at = Instant::now() + SETUP_EVERY;
+                        if let Some(items) = setup_scanner.scan(game.pid) {
+                            games::add_session_setup(&conn, *session_id, &items);
+                            if cap.setup_logged.as_ref() != Some(&items) {
+                                let list: Vec<String> = items.iter().map(|i| i.label()).collect();
+                                self.log.line(format!(
+                                    "  Setup: {}",
+                                    if list.is_empty() { "no upscaler or mod DLLs".to_string() } else { list.join(", ") }
+                                ));
+                                cap.setup_logged = Some(items);
+                            }
+                        }
+                    }
                 }
                 self.drain(&conn, cap, sessions.get(&game.game_id).copied(), now);
             }
 
             if live.is_empty() {
+                setup_scanner.forget();
                 self.look_for_games(&conn, &matcher, &cache, &mut telemetry, &mut detector, own_pid, now);
             }
 

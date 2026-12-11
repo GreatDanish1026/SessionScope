@@ -24,6 +24,8 @@ mod system;
 mod telemetry;
 mod tracker;
 mod version;
+mod whats_new;
+mod setup;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -613,13 +615,40 @@ fn compare_groups(
     with_db(&state, |conn| compare::compare(conn, game_id, &a, &b))
 }
 
+/// This version's notes when they have not been shown since the update.
+#[tauri::command]
+fn get_whats_new(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> CmdResult<Option<whats_new::WhatsNew>> {
+    let version = app.package_info().version.to_string();
+    let setup_done = app.state::<shell::Shell>().settings().setup_done;
+    with_db(&state, |conn| Ok(whats_new::pending(conn, &version, setup_done)))
+}
+
+/// This version's notes, on request (Settings -> About).
+#[tauri::command]
+fn get_release_notes(app: tauri::AppHandle) -> Option<whats_new::WhatsNew> {
+    whats_new::notes(&app.package_info().version.to_string())
+}
+
+#[tauri::command]
+fn dismiss_whats_new(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> CmdResult<()> {
+    let version = app.package_info().version.to_string();
+    with_db(&state, |conn| {
+        whats_new::mark_seen(conn, &version);
+        Ok(())
+    })
+}
+
 /// The first-run setup page is done; it does not show again.
 #[tauri::command]
 fn finish_setup(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> CmdResult<SettingsView> {
     let shell = app.state::<shell::Shell>();
     let mut settings = shell.settings();
     settings.setup_done = true;
-    with_db(&state, |conn| shell::save_settings(conn, &settings))?;
+    let version = app.package_info().version.to_string();
+    with_db(&state, |conn| {
+        whats_new::mark_seen(conn, &version);
+        shell::save_settings(conn, &settings)
+    })?;
     if let Ok(mut s) = shell.settings.lock() {
         *s = settings;
     }
@@ -724,6 +753,7 @@ pub fn run() {
             let db_path = data_dir.join(db::DB_FILE);
             let conn = db::open(&db_path)?;
             let log = applog::AppLog::new(data_dir.join("sessionscope.log"));
+            games::seed_session_floor(&conn, &[data_dir.join("sessionscope.log"), data_dir.join("sessionscope.log.old")]);
             log.line(format!(
                 "SessionScope {} started{}",
                 app.package_info().version,
@@ -810,6 +840,9 @@ pub fn run() {
             overlay_content_size,
             get_game_detail,
             get_compare_options,
+            get_whats_new,
+            get_release_notes,
+            dismiss_whats_new,
             compare_groups,
             get_session_detail,
             list_sessions,

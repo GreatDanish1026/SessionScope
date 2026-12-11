@@ -167,6 +167,16 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE sessions ADD COLUMN game_version TEXT;
     ALTER TABLE sessions ADD COLUMN game_build TEXT;
     "#,
+    // 12: the game's setup (upscaler / frame generation / mod DLLs it loaded)
+    r#"
+    CREATE TABLE session_setup (
+        session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        name       TEXT NOT NULL,
+        version    TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (session_id, name, version)
+    ) WITHOUT ROWID;
+    ALTER TABLE sessions ADD COLUMN setup_scanned INTEGER;
+    "#,
 ];
 
 const LOADING_MIGRATION: i64 = 7;

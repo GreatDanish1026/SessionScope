@@ -16,6 +16,38 @@ const longDate = (ms) =>
   new Date(ms).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
 // Bottleneck classes: validated categorical set (aqua / orange / blue) + neutral.
+/** Colour of a setup item's family (the dot; text stays ink). */
+function setupColor(name) {
+  if (name.startsWith("DLSS")) return "#76b900";
+  if (name.startsWith("FSR") || name === "FidelityFX") return "#ed1c24";
+  if (name.startsWith("XeSS")) return "#3b9cff";
+  if (name.startsWith("RenoDX") || name.startsWith("ReShade")) return "#9a80fb";
+  return "var(--color-ink-3)";
+}
+
+/** Upscalers, frame generation and mods the game loaded (read from its DLLs). */
+function SetupChips({ setup }) {
+  if (!setup) return null;
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-1.5" title="Read from the DLLs the game loaded during this session">
+      {setup.length === 0 ? (
+        <span className="text-xs text-[var(--color-ink-3)]">No upscaler or mod DLLs loaded</span>
+      ) : (
+        setup.map((item) => (
+          <span
+            key={`${item.name} ${item.version ?? ""}`}
+            className="flex items-center gap-1.5 rounded-md bg-[var(--color-raised)] px-2 py-0.5 text-xs text-[var(--color-ink-2)]"
+          >
+            <span className="h-1.5 w-1.5 rounded-full" style={{ background: setupColor(item.name) }} />
+            {item.name}
+            {item.version && <span className="text-[var(--color-ink-3)]">{item.version}</span>}
+          </span>
+        ))
+      )}
+    </div>
+  );
+}
+
 export const LIMITS = {
   gpu: { label: "GPU-limited", color: "var(--color-series-3)", text: "The graphics card was the limit: lower resolution, upscaling or GPU-heavy settings raise FPS." },
   cpu: { label: "CPU-limited", color: "var(--color-series-2)", text: "The game's CPU work set the pace while the GPU waited: lower CPU-heavy settings (crowds, draw distance, physics) or use frame generation." },
@@ -510,6 +542,7 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
           <div className="mt-1 truncate text-xs text-[var(--color-ink-3)]">
             {[s.gpuName, s.gpuDriver && `driver ${s.gpuDriver}`, s.cpuName, s.presentRuntime, s.presentMode].filter(Boolean).join(" · ")}
           </div>
+          <SetupChips setup={s.setup} />
         </div>
         <ExportButton
           defaultName={`${s.gameName} ${new Date(s.startedAt).toISOString().slice(0, 16).replace("T", " ").replace(":", "-")}`}

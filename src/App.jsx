@@ -1,6 +1,7 @@
 import { useRef, useCallback, useEffect, useState } from "react";
 
 import Sidebar from "./components/Sidebar";
+import WhatsNew from "./components/WhatsNew";
 import GamePage from "./pages/GamePage";
 import SessionPage from "./pages/SessionPage";
 import Sessions from "./pages/Sessions";
@@ -9,7 +10,9 @@ import Games from "./pages/Games";
 import Home from "./pages/Home";
 import Settings from "./pages/Settings";
 import {
+  dismissWhatsNew,
   getAppStatus,
+  getWhatsNew,
   getLibraryFolders,
   getLiveSessions,
   getScanInfo,
@@ -28,6 +31,7 @@ export default function App() {
   const [sessionId, setSessionId] = useState(null);
   const [sessionBack, setSessionBack] = useState("sessions");
   const updates = useUpdates();
+  const [whatsNew, setWhatsNew] = useState(null);
   const mainRef = useRef(null);
   useEffect(() => {
     mainRef.current?.scrollTo(0, 0);
@@ -95,6 +99,12 @@ export default function App() {
     return onEvent("open-session", open);
   }, []);
 
+  // Once after an update: this version's notes.
+  const setupDone = !!settings?.setupDone;
+  useEffect(() => {
+    if (setupDone) getWhatsNew().then(setWhatsNew, console.error);
+  }, [setupDone]);
+
   if (settings && !settings.setupDone) {
     return (
       <Setup
@@ -117,6 +127,15 @@ export default function App() {
         paused={settings?.paused}
         update={updates.update}
       />
+      {whatsNew && (
+        <WhatsNew
+          whatsNew={whatsNew}
+          onClose={() => {
+            setWhatsNew(null);
+            dismissWhatsNew().catch(console.error);
+          }}
+        />
+      )}
       <main ref={mainRef} className="flex-1 overflow-y-auto px-10 py-8">
         {page === "home" && <Home live={live} games={games} sessions={sessions} status={status} settings={settings} overlay={overlay} onOpenSession={openSession} onOpenSettings={() => setPage("settings")} />}
         {page === "games" && (

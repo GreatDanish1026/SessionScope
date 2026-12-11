@@ -73,6 +73,8 @@ struct Row {
     version: Option<String>,
     build: Option<String>,
     driver: Option<String>,
+    /// Setup item names and "name version" labels; None when never scanned.
+    setup: Option<Vec<crate::setup::Item>>,
 }
 
 impl Row {
@@ -86,10 +88,12 @@ impl Row {
     }
 
     fn matches(&self, key: &GroupKey) -> bool {
-        if key.kind == "tag" {
-            self.tags.iter().any(|t| t == &key.value) != key.without
-        } else {
-            self.value(&key.kind) == Some(key.value.as_str())
+        match key.kind.as_str() {
+            "tag" => self.tags.iter().any(|t| t == &key.value) != key.without,
+            // Only scanned sessions: an old session is not "without ReShade".
+            "setup" => self.setup.as_ref().is_some_and(|items| items.iter().any(|i| i.name == key.value) != key.without),
+            "setup_version" => self.setup.as_ref().is_some_and(|items| items.iter().any(|i| i.label() == key.value)),
+            kind => self.value(kind) == Some(key.value.as_str()),
         }
     }
 }
@@ -122,11 +126,16 @@ fn rows(conn: &Connection, game_id: i64) -> Result<Vec<Row>, String> {
                 version: r.get(10)?,
                 build: r.get(11)?,
                 driver: r.get(12)?,
+                setup: None,
             })
         })
         .map_err(|e| format!("Could not list sessions: {e}"))?
         .filter_map(Result::ok)
-        .collect();
+        .collect::<Vec<Row>>();
+    let mut rows = rows;
+    for row in &mut rows {
+        row.setup = crate::games::session_setup(conn, row.id);
+    }
     Ok(rows)
 }
 
@@ -147,6 +156,30 @@ pub fn group_options(conn: &Connection, game_id: i64) -> Result<Vec<GroupOption>
     for tag in tags {
         add(GroupKey { kind: "tag".into(), value: tag.clone(), without: false });
         add(GroupKey { kind: "tag".into(), value: tag.clone(), without: true });
+    }
+    // Setup: with / without each item (when both exist), and its versions
+    // when a game ran with two or more.
+    let mut names: BTreeMap<&str, BTreeMap<String, i64>> = BTreeMap::new();
+    for r in &rows {
+        for item in r.setup.iter().flatten() {
+            let last = names.entry(item.name.as_str()).or_default().entry(item.label()).or_insert(r.started_at);
+            *last = (*last).max(r.started_at);
+        }
+    }
+    for (name, labels) in &names {
+        let with = GroupKey { kind: "setup".into(), value: name.to_string(), without: false };
+        let without = GroupKey { without: true, ..with.clone() };
+        if rows.iter().any(|r| r.matches(&without)) {
+            add(with);
+            add(without);
+        }
+        if labels.len() >= 2 {
+            let mut ordered: Vec<(&String, &i64)> = labels.iter().collect();
+            ordered.sort_by_key(|(_, last)| **last);
+            for (label, _) in ordered {
+                add(GroupKey { kind: "setup_version".into(), value: label.clone(), without: false });
+            }
+        }
     }
     for kind in ["version", "build", "driver"] {
         let mut values: BTreeMap<&str, i64> = BTreeMap::new();
@@ -334,6 +367,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!((v.a.sessions, v.b.sessions), (1, 2));
+
+        // Setup: session 1 never scanned; 2 ran DLSS 310.2 + ReShade, 3 DLSS 310.4.
+        use crate::setup::Item;
+        let item = |n: &str, v: &str| Item { name: n.into(), version: Some(v.into()) };
+        crate::games::add_session_setup(&conn, 2, &[item("DLSS", "310.2"), item("ReShade", "6.8.0")]);
+        crate::games::add_session_setup(&conn, 3, &[item("DLSS", "310.4")]);
+        let options = group_options(&conn, 1).unwrap();
+        let keys: Vec<(&str, &str, bool, usize)> =
+            options.iter().map(|o| (o.key.kind.as_str(), o.key.value.as_str(), o.key.without, o.sessions)).collect();
+        // Unscanned session 1 is on neither side of "ReShade".
+        assert!(keys.contains(&("setup", "ReShade", false, 1)) && keys.contains(&("setup", "ReShade", true, 1)));
+        // Every scanned session had DLSS: no with/without, but its two versions.
+        assert!(!keys.iter().any(|k| k.0 == "setup" && k.1 == "DLSS"));
+        assert!(keys.contains(&("setup_version", "DLSS 310.2", false, 1)) && keys.contains(&("setup_version", "DLSS 310.4", false, 1)));
+        let r = compare(
+            &conn,
+            1,
+            &GroupKey { kind: "setup".into(), value: "ReShade".into(), without: true },
+            &GroupKey { kind: "setup".into(), value: "ReShade".into(), without: false },
+        )
+        .unwrap();
+        assert_eq!((r.a.session_ids.clone(), r.b.session_ids.clone()), (vec![3], vec![2]));
     }
 }
 

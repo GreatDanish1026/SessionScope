@@ -1,0 +1,32 @@
+# Changelog
+
+SessionScope shows the newest section once after it updates itself (Settings → About → What's new shows it again). Each section is also the release's notes on GitHub.
+
+## 1.2.0
+
+- **Your setup, recorded:** each session lists the upscalers, frame generation and mods the game loaded: DLSS (with Frame Generation and Ray Reconstruction), FSR, XeSS, ReShade and its add-ons, RenoDX, REFramework, UE4SS, OptiScaler, Special K and ASI mods, with their versions. SessionScope reads them from the game's own DLLs, nothing to set up. They show on the session page, in exports, and as groups in before and after: "With ReShade" against "Without ReShade", or DLSS 310.2 against 310.4.
+- **No more lost frames:** when PresentMon's output was held up for a few seconds (a busy CPU, a hitch), the frames it delivered late were left out: up to 15% of a short session in some games. Seconds now wait for their frames. Each session's log entry says how late frames arrived.
+- **Frame caps recognised:** a session held at a frame-rate cap (a limiter, V-Sync or Reflex) now reads "held by a frame cap" for the time it sat at the cap, even when the GPU was busy most of the frame. Before, much of that time read "mixed".
+- **Overlay memory totals:** VRAM and RAM read "used / total" (for example 3.6 / 16 GB).
+- **Session numbers stay unique:** numbers of deleted sessions are no longer handed out again, so the log always means one session.
+- **What's new:** this note, once after each update.
+
+## 1.1.0
+
+- **AMD and Intel GPUs:** GPU load, VRAM and (where Windows reports them) temperature, fan and memory clock now come from Windows itself on any GPU, not only NVIDIA. On PCs with two GPUs (for example a Ryzen with integrated graphics plus a graphics card), the readings follow the GPU the game runs on. Settings shows which source each GPU uses.
+- **Add a game by hand:** Games → Add a game, pick its .exe. For emulators and games no store knows about. Only that exact .exe is tracked, not other tools in the same folder.
+- **"Track this as a game?":** when an app SessionScope doesn't know runs full screen and keeps the GPU busy for 30 seconds, it offers to track it (Home card and a notification). Full-screen video, browsers, players and launchers are never offered. "Not a game" is remembered.
+- **Game version per session:** each new session records the game's version and, for Steam games, its build number, next to the GPU driver. Shown on the session page and in exports.
+- **Before and after:** the game page compares two groups of sessions: tagged against untagged (for example "RenoDX on"), or one game version, Steam build or driver against another. The group's own lows (all its frames together), stutters per hour, CPU and GPU time per frame and the main limit, side by side.
+- **Fixes:** The Last of Us Part I's crash reporter (crs-handler.exe) is no longer taken for the game.
+
+## 1.0.1
+
+- **Limit verdict:** it said "GPU-limited" for every session. It now uses the time the GPU actually worked on each frame, and recognises frame caps, V-Sync and Reflex. A CPU limit also needs a CPU thread working flat out.
+- **Off-screen time:** when the game kept rendering but was not on screen (another window over it, alt-tab), the gap could show as a stutter of many seconds and drag the 0.1% low down. It no longer counts.
+- **Loading time:** the session page shows the same loading time everywhere.
+- **Charts:** axes label their top value, and titles show units.
+
+## 1.0.0
+
+- First release: automatic sessions for Steam, Epic, GOG, EA, Ubisoft and Xbox games; FPS, lows, stutters and frame times from PresentMon; GPU and CPU readings; in-game overlay; session pages with timelines, comparison, notes and tags; export; updates from GitHub.

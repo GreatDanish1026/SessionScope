@@ -49,8 +49,21 @@ pub fn steam_build(install_dir: &Path, appid: &str) -> Option<String> {
     manifest_build(&text)
 }
 
+/// Strings and numbers of a file's version resource.
+#[derive(Debug, Default, Clone)]
+pub struct FileInfo {
+    pub product_name: Option<String>,
+    pub description: Option<String>,
+    pub product_version: Option<String>,
+    pub file_version: Option<String>,
+    /// The fixed file version numbers, "a.b.c.d".
+    pub fixed_file_version: Option<String>,
+    /// The fixed product version numbers, "a.b.c.d".
+    pub fixed_product_version: Option<String>,
+}
+
 #[cfg(windows)]
-pub fn exe_version(path: &Path) -> Option<String> {
+pub fn file_info(path: &Path) -> Option<FileInfo> {
     use std::ffi::c_void;
     use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO};
 
@@ -76,7 +89,8 @@ pub fn exe_version(path: &Path) -> Option<String> {
             let (ptr, len) = query(sub)?;
             let chars = std::slice::from_raw_parts(ptr as *const u16, len as usize);
             let end = chars.iter().position(|&c| c == 0).unwrap_or(chars.len());
-            Some(String::from_utf16_lossy(&chars[..end]))
+            let text = String::from_utf16_lossy(&chars[..end]).trim().to_string();
+            (!text.is_empty()).then_some(text)
         };
         // Language/code page pairs; the common US English ones as a fallback.
         let mut tables: Vec<String> = Vec::new();
@@ -87,18 +101,38 @@ pub fn exe_version(path: &Path) -> Option<String> {
             }
         }
         tables.extend(["040904b0".to_string(), "040904e4".to_string(), "000004b0".to_string()]);
-        for key in ["ProductVersion", "FileVersion"] {
-            for table in &tables {
-                if let Some(v) = read_string(&format!(r"\StringFileInfo\{table}\{key}")).and_then(|s| clean(&s)) {
-                    return Some(v);
-                }
-            }
+        let field = |key: &str| tables.iter().find_map(|t| read_string(&format!(r"\StringFileInfo\{t}\{key}")));
+        let mut info = FileInfo {
+            product_name: field("ProductName"),
+            description: field("FileDescription"),
+            product_version: field("ProductVersion"),
+            file_version: field("FileVersion"),
+            ..Default::default()
+        };
+        if let Some((ptr, _)) = query(r"\") {
+            let fixed = &*(ptr as *const VS_FIXEDFILEINFO);
+            let four = |ms: u32, ls: u32| format!("{}.{}.{}.{}", ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF);
+            info.fixed_file_version = Some(four(fixed.dwFileVersionMS, fixed.dwFileVersionLS));
+            info.fixed_product_version = Some(four(fixed.dwProductVersionMS, fixed.dwProductVersionLS));
         }
-        let (ptr, _) = query(r"\")?;
-        let fixed = &*(ptr as *const VS_FIXEDFILEINFO);
-        let (ms, ls) = (fixed.dwProductVersionMS, fixed.dwProductVersionLS);
-        clean(&format!("{}.{}.{}.{}", ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF))
+        Some(info)
     }
+}
+
+#[cfg(not(windows))]
+pub fn file_info(_path: &Path) -> Option<FileInfo> {
+    None
+}
+
+/// The game's own version: ProductVersion, else FileVersion, else the fixed
+/// product numbers (engine versions and defaults left out).
+#[cfg(windows)]
+pub fn exe_version(path: &Path) -> Option<String> {
+    let info = file_info(path)?;
+    [info.product_version, info.file_version, info.fixed_product_version]
+        .into_iter()
+        .flatten()
+        .find_map(|v| clean(&v))
 }
 
 #[cfg(not(windows))]
@@ -173,7 +207,11 @@ mod real_db {
         let conn = crate::db::open(&path).unwrap();
         let v = crate::db::schema_version(&conn).unwrap();
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM sessions WHERE game_version IS NULL", [], |r| r.get(0)).unwrap();
-        let detail = crate::analysis::session_detail(&conn, 88).unwrap().session;
-        eprintln!("schema {v}, sessions without version {n}, session 88 {} {:?}", detail.game_name, detail.game_version);
+        let newest: i64 = conn.query_row("SELECT MAX(id) FROM sessions", [], |r| r.get(0)).unwrap();
+        let detail = crate::analysis::session_detail(&conn, newest).unwrap().session;
+        eprintln!(
+            "schema {v}, sessions without version {n}, session {newest} {} {:?}, setup {:?}",
+            detail.game_name, detail.game_version, detail.setup
+        );
     }
 }

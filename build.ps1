@@ -61,9 +61,19 @@ if ($Release) {
     $setup = Get-Item "src-tauri/target/release/bundle/nsis/SessionScope_${version}_x64-setup.exe"
     $out = New-Item -ItemType Directory -Force "release/v$version"
     Copy-Item $setup.FullName, "$($setup.FullName).sig" $out -Force
+    # Notes: this version's section of CHANGELOG.md (also the GitHub release text).
+    $changelog = Get-Content CHANGELOG.md -Encoding UTF8
+    $start = [array]::IndexOf($changelog, "## $version")
+    if ($start -lt 0) { throw "CHANGELOG.md has no '## $version' section" }
+    $section = @($changelog | Select-Object -Skip ($start + 1) | ForEach-Object -Begin { $go = $true } -Process {
+        if ($_ -like '## *') { $go = $false }
+        if ($go) { $_ }
+    })
+    $notes = ($section -join "`n").Trim()
+    [IO.File]::WriteAllText((Join-Path $out 'notes.md'), $notes, (New-Object Text.UTF8Encoding $false))
     $latest = [ordered]@{
         version   = $version
-        notes     = "SessionScope $version"
+        notes     = $notes
         pub_date  = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
         platforms = [ordered]@{
             'windows-x86_64' = [ordered]@{
