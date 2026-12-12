@@ -723,6 +723,9 @@ impl Worker {
                             0
                         });
                         let summary = if idle > 0 { games::rescored_summary(conn, session_id, summary) } else { summary };
+                        if let Err(e) = games::save_latency_summary(conn, session_id) {
+                            self.log.line(format!("Could not save latency: {e}"));
+                        }
                         status = if summary.frames_presented > 0 {
                             self.log.line(format!(
                                 "  {} frames: avg {:.1} fps, 1% low {:.1}, 0.1% low {:.1}, {} stutter(s), {}",

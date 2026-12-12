@@ -254,6 +254,15 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE sessions ADD COLUMN avg_pc_latency_ms REAL;
     ALTER TABLE sessions ADD COLUMN avg_input_latency_ms REAL;
     "#,
+    // 17: latency averages over gameplay only (16's were saved before menus
+    // were marked) and only from 30+ seconds of readings
+    r#"
+    UPDATE sessions SET
+             avg_pc_latency_ms = (SELECT CASE WHEN COUNT(pc_latency_ms) >= 30 THEN AVG(pc_latency_ms) END
+                                  FROM samples WHERE session_id = sessions.id AND COALESCE(loading, 0) = 0),
+             avg_input_latency_ms = (SELECT CASE WHEN COUNT(input_latency_ms) >= 30 THEN AVG(input_latency_ms) END
+                                     FROM samples WHERE session_id = sessions.id AND COALESCE(loading, 0) = 0);
+    "#,
 ];
 
 const LOADING_MIGRATION: i64 = 7;

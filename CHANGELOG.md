@@ -4,7 +4,7 @@ SessionScope shows the newest section once after it updates itself (Settings →
 
 ## 1.4.0
 
-- **Latency:** sessions record PC latency (from games with NVIDIA Reflex or Intel XeLL, which most games with DLSS Frame Generation have) and how long a keyboard or mouse input takes to reach the screen. The session page charts both with their averages, and before and after compares them.
+- **Latency:** sessions record PC latency, from input to the frame on screen, in games that fully support NVIDIA Reflex or Intel XeLL latency reporting (Resonance does; some games with Reflex don't answer the measurement and show none), and how long a keyboard or mouse input takes to reach the screen (controllers can't be measured). The session page charts both with their gameplay averages, and before and after compares them.
 - **Trends:** the game page shows FPS, stutters per hour or latency over time, per session or per day, with a dashed line wherever the game version, the GPU driver or the game's setup (DLSS version, mods) changed. Hover the line to see what changed.
 - **Ignore from the covers:** every cover on the Games page has an Ignore button for launchers and tools that were picked up as games, with Undo right after.
 - **Fixed:** in 1.3.0 a game's page went blank when it had two or more sessions with frame data.

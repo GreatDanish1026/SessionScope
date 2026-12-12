@@ -522,6 +522,21 @@ pub fn insert_samples(
     tx.commit().map_err(sql_err("Could not save samples"))
 }
 
+/// Session latency averages over gameplay seconds (menus, idle and loading
+/// left out): run again after `idle::mark`. An average needs 30 seconds with
+/// readings; a few mouse clicks in a controller session are no average.
+pub fn save_latency_summary(conn: &Connection, session_id: i64) -> Result<(), String> {
+    conn.execute(&format!("{LATENCY_SQL} WHERE id = ?1"), [session_id])
+        .map(|_| ())
+        .map_err(sql_err("Could not save the session latency"))
+}
+
+pub const LATENCY_SQL: &str = "UPDATE sessions SET
+             avg_pc_latency_ms = (SELECT CASE WHEN COUNT(pc_latency_ms) >= 30 THEN AVG(pc_latency_ms) END
+                                  FROM samples WHERE session_id = sessions.id AND COALESCE(loading, 0) = 0),
+             avg_input_latency_ms = (SELECT CASE WHEN COUNT(input_latency_ms) >= 30 THEN AVG(input_latency_ms) END
+                                     FROM samples WHERE session_id = sessions.id AND COALESCE(loading, 0) = 0)";
+
 /// `summary` with the numbers `idle::mark` re-scored read back from the session.
 pub fn rescored_summary(conn: &Connection, session_id: i64, mut summary: crate::framestats::SessionSummary) -> crate::framestats::SessionSummary {
     if let Ok((avg, low1, low01, p99, stutters, loading_ms)) = conn.query_row(
@@ -570,19 +585,7 @@ pub fn save_frame_summary(
         ],
     )
     .map_err(sql_err("Could not save the session summary"))?;
-    // Latency over gameplay seconds (menus and loading left out), else all.
-    conn.execute(
-        "UPDATE sessions SET
-             avg_pc_latency_ms = COALESCE(
-                 (SELECT AVG(pc_latency_ms) FROM samples WHERE session_id = ?1 AND COALESCE(loading, 0) = 0),
-                 (SELECT AVG(pc_latency_ms) FROM samples WHERE session_id = ?1)),
-             avg_input_latency_ms = COALESCE(
-                 (SELECT AVG(input_latency_ms) FROM samples WHERE session_id = ?1 AND COALESCE(loading, 0) = 0),
-                 (SELECT AVG(input_latency_ms) FROM samples WHERE session_id = ?1))
-         WHERE id = ?1",
-        [session_id],
-    )
-    .map_err(sql_err("Could not save the session latency"))?;
+    save_latency_summary(conn, session_id)?;
     if histogram.total() > 0 {
         conn.execute(
             "INSERT INTO frame_histograms (session_id, bucket_ms, counts, overflow_count, overflow_sum_ms)
@@ -1258,6 +1261,30 @@ mod tests {
         let conn = db::open(&dir.path().join("t.db")).unwrap();
         set_setting(&conn, LIBRARY_FOLDERS, &vec![r"E:\Non-Steam Games".to_string()]).unwrap();
         assert_eq!(library_folders(&conn), vec![PathBuf::from(r"E:\Non-Steam Games")]);
+    }
+
+    #[test]
+    fn latency_averages_need_30_gameplay_seconds() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = db::open(&dir.path().join("t.db")).unwrap();
+        let index = sync_library(&mut conn, &scan(vec![game("1", "a.exe")])).unwrap();
+        let sid = start_session(&conn, index[0].game_id, 0, "a.exe", 1).unwrap();
+        // 40 gameplay seconds with PC latency 30 ms, 10 of them with input 50 ms;
+        // 20 menu seconds (loading = 2) with PC latency 90 ms and input 10 ms.
+        for t in 0..60i64 {
+            let menu = t >= 40;
+            conn.execute(
+                "INSERT INTO samples (session_id, t_ms, fps, loading, pc_latency_ms, input_latency_ms) VALUES (?1, ?2, 60, ?3, ?4, ?5)",
+                params![sid, t * 1000, if menu { 2 } else { 0 }, if menu { 90.0 } else { 30.0 }, if menu { Some(10.0) } else if t < 10 { Some(50.0) } else { None }],
+            )
+            .unwrap();
+        }
+        save_latency_summary(&conn, sid).unwrap();
+        let (pcl, input): (Option<f64>, Option<f64>) = conn
+            .query_row("SELECT avg_pc_latency_ms, avg_input_latency_ms FROM sessions WHERE id = ?1", [sid], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(pcl, Some(30.0), "menu seconds left out");
+        assert_eq!(input, None, "10 seconds of mouse input is no average");
     }
 
     #[test]
