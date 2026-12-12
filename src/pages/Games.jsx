@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Eye, EyeOff, FolderPlus, Gamepad2, LayoutGrid, List, Plus, RefreshCw, Search, SearchX, X } from "lucide-react";
 
@@ -88,9 +88,10 @@ const SORTS = {
   name: { label: "Name", compare: (a, b) => a.name.localeCompare(b.name) },
 };
 
-function GameCard({ game, playing, onOpen }) {
+function GameCard({ game, playing, onOpen, onToggleIgnored }) {
   return (
-    <button onClick={() => onOpen(game.id)} className="group flex min-w-0 flex-col gap-2.5 text-left">
+    <div className="group relative min-w-0">
+    <button onClick={() => onOpen(game.id)} className="flex w-full min-w-0 flex-col gap-2.5 text-left">
       <div className="relative transition-transform duration-200 group-hover:-translate-y-1">
         <GameCover
           game={game}
@@ -116,6 +117,19 @@ function GameCard({ game, playing, onOpen }) {
         </div>
       </div>
     </button>
+    {/* Beside the card button (a button cannot hold another one), over the cover's corner. */}
+    <button
+      onClick={() => onToggleIgnored(game)}
+      title={game.ignored ? "Log this game again" : "Never log this game (launchers, tools)"}
+      aria-label={game.ignored ? `Track ${game.name} again` : `Ignore ${game.name}`}
+      className={`absolute right-2 top-2 flex items-center gap-1 rounded-full bg-black/70 px-2 py-1 text-[11px] font-medium text-white backdrop-blur transition-opacity hover:bg-black/90 focus-visible:opacity-100 ${
+        game.ignored ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+      }`}
+    >
+      {game.ignored ? <Eye size={12} /> : <EyeOff size={12} />}
+      {game.ignored ? "Track" : "Ignore"}
+    </button>
+    </div>
   );
 }
 
@@ -125,6 +139,7 @@ export default function Games({ games, folders, scanInfo, onChanged, onOpen, liv
   const [query, setQuery] = useState("");
   const [store, setStore] = useState("all");
   const [showIgnored, setShowIgnored] = useState(false);
+  const [undo, setUndo] = useState(null);
   const [error, setError] = useState(null);
   const [scanning, setScanning] = useState(false);
   // Adding a game by its exe: { path, name } while the name dialog is open.
@@ -165,11 +180,18 @@ export default function Games({ games, folders, scanInfo, onChanged, onOpen, liv
   async function toggleIgnored(game) {
     try {
       await setGameIgnored(game.id, !game.ignored);
+      // Ignored games leave the list: offer the way back for a few seconds.
+      setUndo(game.ignored ? null : game);
       onChanged();
     } catch (e) {
       setError(String(e));
     }
   }
+  useEffect(() => {
+    if (!undo) return;
+    const timer = setTimeout(() => setUndo(null), 8000);
+    return () => clearTimeout(timer);
+  }, [undo]);
 
   const clearFilters = () => {
     setQuery("");
@@ -251,6 +273,30 @@ export default function Games({ games, folders, scanInfo, onChanged, onOpen, liv
         />
       )}
 
+      {undo && (
+        <div role="status" className="flex items-center justify-between rounded-lg bg-[var(--color-raised)] px-4 py-2 text-sm">
+          <span>
+            <EyeOff size={14} className="mr-2 inline align-[-2px] text-[var(--color-ink-3)]" />
+            {undo.name} is ignored: it won't be logged and is hidden here.
+          </span>
+          <button
+            onClick={async () => {
+              const game = undo;
+              setUndo(null);
+              try {
+                await setGameIgnored(game.id, false);
+                onChanged();
+              } catch (e) {
+                setError(String(e));
+              }
+            }}
+            className="rounded-md px-2.5 py-1 text-xs font-medium text-[var(--color-accent)] hover:bg-[var(--color-axis)]"
+          >
+            Undo
+          </button>
+        </div>
+      )}
+
       {error && (
         <div className="flex items-center justify-between rounded-lg bg-[var(--color-raised)] px-4 py-2 text-sm">
           <span>
@@ -328,7 +374,7 @@ export default function Games({ games, folders, scanInfo, onChanged, onOpen, liv
         {view === "grid" && (
           <div className="mt-5 grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-x-5 gap-y-6">
             {visible.map((g) => (
-              <GameCard key={g.id} game={g} playing={playing.has(g.id)} onOpen={onOpen} />
+              <GameCard key={g.id} game={g} playing={playing.has(g.id)} onOpen={onOpen} onToggleIgnored={toggleIgnored} />
             ))}
           </div>
         )}
@@ -370,7 +416,7 @@ export default function Games({ games, folders, scanInfo, onChanged, onOpen, liv
                 className={`rounded-lg px-2.5 py-1 text-xs transition-opacity hover:bg-[var(--color-axis)] ${
                   g.ignored
                     ? "bg-[var(--color-raised)] text-[var(--color-ink)]"
-                    : "text-[var(--color-ink-2)] opacity-0 group-hover:opacity-100"
+                    : "text-[var(--color-ink-2)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                 }`}
               >
                 {g.ignored ? "Track" : "Ignore"}

@@ -5,7 +5,8 @@ import { useMemo, useRef, useState } from "react";
  * on a single shared y-axis (same unit). Thin 2px lines, 8px markers with a
  * surface ring, recessive grid, a legend plus direct end labels, and a hover
  * crosshair with a tooltip listing every series (text in ink colours; the
- * colour swatch carries identity).
+ * colour swatch carries identity). A point with `changes` (strings) gets a
+ * dashed line before it, and the changes in its tooltip.
  */
 
 const HEIGHT = 220;
@@ -54,6 +55,7 @@ export default function TrendChart({ points, series, unit, formatX, onSelect }) 
   // Few x labels: first, last and evenly spaced between.
   const labelEvery = Math.max(1, Math.ceil(points.length / Math.max(2, Math.floor(plotW / 110))));
   const last = points.length - 1;
+  const marks = points.map((p, i) => (i > 0 && p.changes?.length ? i : null)).filter((i) => i != null);
 
   return (
     <div>
@@ -64,6 +66,12 @@ export default function TrendChart({ points, series, unit, formatX, onSelect }) 
             {s.label}
           </span>
         ))}
+        {marks.length > 0 && (
+          <span className="flex items-center gap-2">
+            <span className="h-3 border-l border-dashed border-[var(--color-ink-3)]" />
+            Something changed (hover for what)
+          </span>
+        )}
       </div>
       <div ref={measure} className="relative">
         <svg
@@ -100,6 +108,18 @@ export default function TrendChart({ points, series, unit, formatX, onSelect }) 
               )
             ) : null,
           )}
+          {marks.map((i) => (
+            <line
+              key={`m${i}`}
+              x1={(x(i - 1) + x(i)) / 2}
+              x2={(x(i - 1) + x(i)) / 2}
+              y1={PAD.top}
+              y2={y(0)}
+              stroke="var(--color-ink-3)"
+              strokeWidth="1"
+              strokeDasharray="3 3"
+            />
+          ))}
           {hover != null && (
             <line x1={x(hover)} x2={x(hover)} y1={PAD.top} y2={y(0)} stroke="var(--color-axis)" strokeWidth="1" />
           )}
@@ -138,9 +158,9 @@ export default function TrendChart({ points, series, unit, formatX, onSelect }) 
         </svg>
         {hover != null && (
           <div
-            className="pointer-events-none absolute top-2 z-10 min-w-40 rounded-lg border border-[var(--color-hairline)] bg-[var(--color-raised)] px-3 py-2 text-xs shadow-xl"
+            className="pointer-events-none absolute top-2 z-10 min-w-40 max-w-72 rounded-lg border border-[var(--color-hairline)] bg-[var(--color-raised)] px-3 py-2 text-xs shadow-xl"
             style={{
-              left: Math.min(Math.max(x(hover) + 12, 0), width - 180),
+              left: Math.min(Math.max(x(hover) + 12, 0), width - (points[hover].changes?.length ? 290 : 180)),
             }}
           >
             <div className="mb-1 text-[var(--color-ink-2)]">{points[hover].tooltipTitle ?? formatX(points[hover])}</div>
@@ -153,6 +173,13 @@ export default function TrendChart({ points, series, unit, formatX, onSelect }) 
                 </span>
               </div>
             ))}
+            {points[hover].changes?.length > 0 && (
+              <div className="mt-1.5 border-t border-[var(--color-hairline)] pt-1.5 text-[var(--color-ink-2)]">
+                {points[hover].changes.map((c) => (
+                  <div key={c}>{c}</div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>

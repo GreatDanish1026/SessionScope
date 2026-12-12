@@ -47,8 +47,11 @@ impl Capture {
             "--output_stdout",
             "--no_console_stats",
             "--stop_existing_session",
-            "--no_track_input",
+            // Input tracking: keyboard/mouse event times only (never which
+            // key), for input-to-photon latency. PC latency needs games with
+            // latency markers (NVIDIA Reflex, Intel XeLL).
             "--track_frame_type",
+            "--track_pc_latency",
             "--session_name",
             session_name,
         ]);

@@ -56,6 +56,8 @@ pub struct Columns {
     cpu_busy: Option<usize>,
     gpu_time: Option<usize>,
     gpu_busy: Option<usize>,
+    pc_latency: Option<usize>,
+    input_latency: Option<usize>,
 }
 
 impl Columns {
@@ -74,6 +76,8 @@ impl Columns {
             cpu_busy: find("MsCPUBusy"),
             gpu_time: find("MsGPUTime"),
             gpu_busy: find("MsGPUBusy"),
+            pc_latency: find("MsPCLatency"),
+            input_latency: find("MsAllInputToPhotonLatency"),
         })
     }
 }
@@ -95,6 +99,12 @@ pub struct Frame {
     pub present_mode: Option<String>,
     /// True for frames the driver or a frame generator inserted.
     pub generated: bool,
+    /// Game's input sampling to the frame on screen; only games with latency
+    /// markers (Reflex, XeLL) report it.
+    pub pc_latency_ms: Option<f64>,
+    /// Keyboard/mouse input to the frame it changed on screen; only frames
+    /// that followed an input (controllers are not seen).
+    pub input_latency_ms: Option<f64>,
 }
 
 /// A present this soon after the previous one, with almost no CPU work, is
@@ -169,6 +179,8 @@ pub fn parse_row(columns: &Columns, line: &str) -> Option<Frame> {
         runtime: text(&fields, columns.runtime),
         present_mode: text(&fields, columns.present_mode),
         generated: frame_type.is_some_and(|t| t != "Application" && t != "NotSet"),
+        pc_latency_ms: number(&fields, columns.pc_latency).filter(|v| *v > 0.0 && *v < 2000.0),
+        input_latency_ms: number(&fields, columns.input_latency).filter(|v| *v > 0.0 && *v < 2000.0),
     })
 }
 
@@ -192,6 +204,9 @@ pub struct SecondSample {
     pub loading: bool,
     /// Generated frames in this second (`generated_frames`).
     pub generated: u32,
+    /// Mean PC latency / input-to-photon latency of the frames reporting it.
+    pub pc_latency_ms: Option<f64>,
+    pub input_latency_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -699,10 +714,14 @@ impl SessionFrames {
         let mut cpu = Mean::default();
         let mut gpu = Mean::default();
         let mut gpu_busy = Mean::default();
+        let mut pc_latency = Mean::default();
+        let mut input_latency = Mean::default();
         let generated = generated_frames(&main);
         let generated_count = generated.iter().filter(|g| **g).count() as u32;
         for (f, generated) in main.iter().zip(&generated) {
             displayed.add(f.displayed_ms);
+            pc_latency.add(f.pc_latency_ms);
+            input_latency.add(f.input_latency_ms);
             if f.displayed_ms.is_some() {
                 self.displayed += 1;
             }
@@ -743,6 +762,8 @@ impl SessionFrames {
             stutters,
             loading: false,
             generated: generated_count,
+            pc_latency_ms: pc_latency.get(),
+            input_latency_ms: input_latency.get(),
         };
         if let Some(held) = self.held.take() {
             self.commit(held, Some((second, p50 >= LOADING_P50_MS)));
@@ -816,6 +837,8 @@ mod tests {
             runtime: Some("DXGI".into()),
             present_mode: Some("Hardware: Independent Flip".into()),
             generated: false,
+            pc_latency_ms: None,
+            input_latency_ms: None,
         }
     }
 
@@ -834,6 +857,31 @@ mod tests {
         assert_eq!(dropped.displayed_ms, None);
         assert!(parse_row(&cols, HEADER).is_none());
         assert!(parse_row(&cols, "warning: something").is_none());
+    }
+
+    #[test]
+    fn latency_is_averaged_per_second_over_the_frames_reporting_it() {
+        let cols = Columns::from_header(HEADER).unwrap();
+        // MsPCLatency is column 16, MsAllInputToPhotonLatency 28.
+        let with = |line: String, pcl: &str, input: &str| {
+            let mut f: Vec<String> = line.split(',').map(String::from).collect();
+            f[16] = pcl.into();
+            f[28] = input.into();
+            f.join(",")
+        };
+        let f = parse_row(&cols, &with(row(1, "a", 10.0, 16.6, "16.6"), "31.5", "NA")).unwrap();
+        assert_eq!((f.pc_latency_ms, f.input_latency_ms), (Some(31.5), None));
+        let mut sf = SessionFrames::new(0);
+        for i in 0..60 {
+            let t = 1000.0 + i as f64 * 16.6;
+            let input = if i % 20 == 0 { "40" } else { "NA" };
+            let line = with(row(1, "a", t, 16.6, "16.6"), if i % 2 == 0 { "30" } else { "34" }, input);
+            sf.push(parse_row(&cols, &line).unwrap(), t as i64);
+        }
+        sf.close_all();
+        let s = &sf.take_samples()[0];
+        assert_eq!(s.pc_latency_ms, Some(32.0));
+        assert_eq!(s.input_latency_ms, Some(40.0));
     }
 
     #[test]

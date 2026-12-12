@@ -246,6 +246,14 @@ const MIGRATIONS: &[&str] = &[
     -- The GPU's own memory, for "VRAM nearly full" on the session page.
     ALTER TABLE sessions ADD COLUMN vram_total_mb INTEGER;
     "#,
+    // 16: latency per second and per session (PresentMon: PC latency from
+    // games with Reflex / XeLL markers, keyboard/mouse input to photon)
+    r#"
+    ALTER TABLE samples ADD COLUMN pc_latency_ms REAL;
+    ALTER TABLE samples ADD COLUMN input_latency_ms REAL;
+    ALTER TABLE sessions ADD COLUMN avg_pc_latency_ms REAL;
+    ALTER TABLE sessions ADD COLUMN avg_input_latency_ms REAL;
+    "#,
 ];
 
 const LOADING_MIGRATION: i64 = 7;

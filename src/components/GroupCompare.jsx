@@ -50,12 +50,13 @@ function defaults(options) {
   return [null, null];
 }
 
-function GroupSelect({ value, options, onChange, color, label }) {
+// `name` (not `label`: that is the option text function above).
+function GroupSelect({ value, options, onChange, color, name }) {
   return (
     <div className="flex min-w-0 flex-1 items-center gap-2">
       <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: color }} />
       <select
-        aria-label={label}
+        aria-label={name}
         value={value ? keyId(value) : ""}
         onChange={(e) => onChange(options.find((o) => keyId(o.key) === e.target.value)?.key ?? null)}
         className="min-w-0 flex-1 rounded-lg bg-[var(--color-raised)] px-3 py-2 text-sm outline-none"
@@ -140,6 +141,12 @@ export default function GroupCompare({ gameId }) {
         ["CPU time per frame", result.a.avgCpuBusyMs, result.b.avgCpuBusyMs, false, " ms", 1],
         ["GPU time per frame", result.a.avgGpuBusyMs, result.b.avgGpuBusyMs, false, " ms", 1],
         ["Max VRAM", result.a.maxVramMb, result.b.maxVramMb, null, " MB"],
+        ...(result.a.avgPcLatencyMs != null && result.b.avgPcLatencyMs != null
+          ? [["PC latency", result.a.avgPcLatencyMs, result.b.avgPcLatencyMs, false, " ms", 1]]
+          : []),
+        ...(result.a.avgInputLatencyMs != null && result.b.avgInputLatencyMs != null
+          ? [["Keyboard/mouse to screen", result.a.avgInputLatencyMs, result.b.avgInputLatencyMs, false, " ms", 1]]
+          : []),
       ]
     : [];
   const same = a && b && keyId(a) === keyId(b);
@@ -164,9 +171,9 @@ export default function GroupCompare({ gameId }) {
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-3">
-            <GroupSelect label="Before group" value={a} options={options} onChange={setA} color="var(--color-series-4)" />
+            <GroupSelect name="Before group" value={a} options={options} onChange={setA} color="var(--color-series-4)" />
             <ArrowRight size={16} className="shrink-0 text-[var(--color-ink-3)]" />
-            <GroupSelect label="After group" value={b} options={options} onChange={setB} color="var(--metric-fps)" />
+            <GroupSelect name="After group" value={b} options={options} onChange={setB} color="var(--metric-fps)" />
           </div>
           {error && <div className="mt-3 text-sm text-[var(--color-critical)]">{error}</div>}
           {same && <div className="mt-3 text-xs text-[var(--color-ink-3)]">Both sides are the same group: pick another one.</div>}

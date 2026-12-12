@@ -483,15 +483,17 @@ pub fn insert_samples(
         let mut stmt = tx
             .prepare_cached(
                 "INSERT INTO samples (session_id, t_ms, pid, frames, fps, displayed_fps,
-                     frame_p50_ms, frame_p99_ms, frame_max_ms, cpu_busy_ms, gpu_time_ms, stutters, loading, gpu_busy_ms, generated)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                     frame_p50_ms, frame_p99_ms, frame_max_ms, cpu_busy_ms, gpu_time_ms, stutters, loading, gpu_busy_ms, generated,
+                     pc_latency_ms, input_latency_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
                  ON CONFLICT(session_id, t_ms) DO UPDATE SET
                      pid = excluded.pid, frames = excluded.frames, fps = excluded.fps,
                      displayed_fps = excluded.displayed_fps, frame_p50_ms = excluded.frame_p50_ms,
                      frame_p99_ms = excluded.frame_p99_ms, frame_max_ms = excluded.frame_max_ms,
                      cpu_busy_ms = excluded.cpu_busy_ms, gpu_time_ms = excluded.gpu_time_ms,
                      stutters = excluded.stutters, loading = excluded.loading, gpu_busy_ms = excluded.gpu_busy_ms,
-                     generated = excluded.generated",
+                     generated = excluded.generated, pc_latency_ms = excluded.pc_latency_ms,
+                     input_latency_ms = excluded.input_latency_ms",
             )
             .map_err(sql_err("Could not save samples"))?;
         for s in samples {
@@ -510,7 +512,9 @@ pub fn insert_samples(
                 s.stutters,
                 s.loading,
                 s.gpu_busy_ms,
-                s.generated
+                s.generated,
+                s.pc_latency_ms,
+                s.input_latency_ms
             ])
             .map_err(sql_err("Could not save sample"))?;
         }
@@ -566,6 +570,19 @@ pub fn save_frame_summary(
         ],
     )
     .map_err(sql_err("Could not save the session summary"))?;
+    // Latency over gameplay seconds (menus and loading left out), else all.
+    conn.execute(
+        "UPDATE sessions SET
+             avg_pc_latency_ms = COALESCE(
+                 (SELECT AVG(pc_latency_ms) FROM samples WHERE session_id = ?1 AND COALESCE(loading, 0) = 0),
+                 (SELECT AVG(pc_latency_ms) FROM samples WHERE session_id = ?1)),
+             avg_input_latency_ms = COALESCE(
+                 (SELECT AVG(input_latency_ms) FROM samples WHERE session_id = ?1 AND COALESCE(loading, 0) = 0),
+                 (SELECT AVG(input_latency_ms) FROM samples WHERE session_id = ?1))
+         WHERE id = ?1",
+        [session_id],
+    )
+    .map_err(sql_err("Could not save the session latency"))?;
     if histogram.total() > 0 {
         conn.execute(
             "INSERT INTO frame_histograms (session_id, bucket_ms, counts, overflow_count, overflow_sum_ms)
@@ -854,6 +871,14 @@ pub struct GameSession {
     pub avg_cpu_pct: Option<f64>,
     pub max_vram_mb: Option<f64>,
     pub max_cpu_temp_c: Option<f64>,
+    /// Play time less loading and menus (the weight of per-day trends).
+    pub gameplay_ms: i64,
+    pub game_version: Option<String>,
+    pub gpu_driver: Option<String>,
+    pub avg_pc_latency_ms: Option<f64>,
+    /// Setup labels ("DLSS 310.4", "ReShade 6.6"); None when never scanned.
+    /// Trends mark where they change.
+    pub setup: Option<Vec<String>>,
 }
 
 /// Sessions shorter than this are left out of best / worst (menus, crashes).
@@ -882,7 +907,8 @@ pub fn game_detail(conn: &Connection, game_id: i64) -> Result<GameDetail, String
         .prepare(
             "SELECT id, started_at, ended_at, state, avg_fps, low_1pct_fps, low_01pct_fps, p99_frame_ms,
                     stutter_count, present_mode, frames_generated, gpu_name, capture_status,
-                    avg_gpu_pct, max_gpu_temp_c, avg_gpu_power_w, avg_cpu_pct, max_vram_mb, max_cpu_temp_c
+                    avg_gpu_pct, max_gpu_temp_c, avg_gpu_power_w, avg_cpu_pct, max_vram_mb, max_cpu_temp_c,
+                    COALESCE(loading_ms, 0), game_version, gpu_driver, avg_pc_latency_ms
              FROM sessions WHERE game_id = ?1 AND ended_at IS NOT NULL
              ORDER BY started_at DESC",
         )
@@ -912,11 +938,20 @@ pub fn game_detail(conn: &Connection, game_id: i64) -> Result<GameDetail, String
                 avg_cpu_pct: r.get(16)?,
                 max_vram_mb: r.get(17)?,
                 max_cpu_temp_c: r.get(18)?,
+                gameplay_ms: (ended_at - started_at - r.get::<_, i64>(19)?).max(0),
+                game_version: r.get(20)?,
+                gpu_driver: r.get(21)?,
+                avg_pc_latency_ms: r.get(22)?,
+                setup: None,
             })
         })
         .map_err(sql_err("Could not list sessions"))?
         .flatten()
         .collect();
+    let mut sessions = sessions;
+    for s in sessions.iter_mut().filter(|s| s.avg_fps.is_some()) {
+        s.setup = session_setup(conn, s.id).map(|items| items.iter().map(|i| i.label()).collect());
+    }
 
     let captured: Vec<&GameSession> = sessions.iter().filter(|s| s.avg_fps.is_some()).collect();
     let captured_ms: i64 = captured.iter().map(|s| s.duration_ms).sum();
@@ -1260,6 +1295,8 @@ mod tests {
             stutters: 0,
             loading: false,
             generated: 0,
+            pc_latency_ms: Some(30.0),
+            input_latency_ms: None,
         };
         insert_samples(&conn, sid, &[frame]).unwrap();
         save_hw_summary(&conn, sid).unwrap();

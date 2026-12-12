@@ -40,6 +40,9 @@ pub struct SessionInfo {
     pub gpu_driver: Option<String>,
     pub game_version: Option<String>,
     pub game_build: Option<String>,
+    /// Gameplay averages (None before 1.4.0, or when the game reports none).
+    pub avg_pc_latency_ms: Option<f64>,
+    pub avg_input_latency_ms: Option<f64>,
     /// Upscalers and mods the game loaded; None when never scanned.
     pub setup: Option<Vec<crate::setup::Item>>,
     pub cpu_name: Option<String>,
@@ -97,6 +100,9 @@ pub struct Samples {
     pub gpu_busy_ms: Vec<Option<f64>>,
     /// Data the game read, MB/s (None in sessions from before 1.2.0).
     pub process_read_mbps: Vec<Option<f64>>,
+    /// PC latency and keyboard/mouse input-to-photon latency, ms.
+    pub pc_latency_ms: Vec<Option<f64>>,
+    pub input_latency_ms: Vec<Option<f64>>,
     /// Loading / not gameplay: shaded on the timeline, left out of the stats.
     pub loading: Vec<bool>,
     /// Per-second limit class (see `classify`), None while not rendering.
@@ -427,7 +433,7 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
                     s.avg_gpu_pct, s.avg_gpu_clock_mhz, s.max_gpu_temp_c, s.avg_gpu_power_w,
                     s.max_vram_mb, s.max_ram_mb, s.max_process_ram_mb, s.notes, s.tags, s.loading_ms,
                     COALESCE(s.timeline_pruned, 0), s.avg_cpu_temp_c, s.max_cpu_temp_c, s.avg_gpu_busy_ms,
-                    s.game_version, s.game_build
+                    s.game_version, s.game_build, s.avg_pc_latency_ms, s.avg_input_latency_ms
              FROM sessions s JOIN games g ON g.id = s.game_id WHERE s.id = ?1",
             [session_id],
             |r| {
@@ -478,6 +484,8 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
                     avg_gpu_busy_ms: r.get(43)?,
                     game_version: r.get(44)?,
                     game_build: r.get(45)?,
+                    avg_pc_latency_ms: r.get(46)?,
+                    avg_input_latency_ms: r.get(47)?,
                     setup: None,
                 })
             },
@@ -494,7 +502,8 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
                         cpu_pct, cpu_max_core_pct, process_cpu_pct, gpu_pct, gpu_clock_mhz, gpu_temp_c,
                         gpu_power_w, vram_used_mb, ram_used_mb, process_ram_mb, cpu_busy_ms, gpu_time_ms,
                         COALESCE(loading, 0), cpu_temp_c, gpu_busy_ms, process_read_mbps,
-                        CASE WHEN generated > 0 AND frames > generated THEN fps * (frames - generated) / frames END
+                        CASE WHEN generated > 0 AND frames > generated THEN fps * (frames - generated) / frames END,
+                        pc_latency_ms, input_latency_ms
                  FROM samples WHERE session_id = ?1 ORDER BY t_ms",
             )
             .map_err(sql_err("Could not read samples"))?;
@@ -525,6 +534,8 @@ pub fn session_detail(conn: &Connection, session_id: i64) -> Result<SessionDetai
             s.gpu_busy_ms.push(r.get(21).ok().flatten());
             s.process_read_mbps.push(r.get(22).ok().flatten());
             s.rendered_fps.push(r.get(23).ok().flatten());
+            s.pc_latency_ms.push(r.get(24).ok().flatten());
+            s.input_latency_ms.push(r.get(25).ok().flatten());
         }
     }
     // Rendered frames with frame generation: the rate `classify` is given.

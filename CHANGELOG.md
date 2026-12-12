@@ -2,6 +2,13 @@
 
 SessionScope shows the newest section once after it updates itself (Settings → About → What's new shows it again). Each section is also the release's notes on GitHub.
 
+## 1.4.0
+
+- **Latency:** sessions record PC latency (from games with NVIDIA Reflex or Intel XeLL, which most games with DLSS Frame Generation have) and how long a keyboard or mouse input takes to reach the screen. The session page charts both with their averages, and before and after compares them.
+- **Trends:** the game page shows FPS, stutters per hour or latency over time, per session or per day, with a dashed line wherever the game version, the GPU driver or the game's setup (DLSS version, mods) changed. Hover the line to see what changed.
+- **Ignore from the covers:** every cover on the Games page has an Ignore button for launchers and tools that were picked up as games, with Undo right after.
+- **Fixed:** in 1.3.0 a game's page went blank when it had two or more sessions with frame data.
+
 ## 1.3.0
 
 - **DLSS Frame Generation counted:** PresentMon shows DLSS-generated frames as ordinary ones, so sessions with it on reported the frame rate on screen as if the game rendered all of it. SessionScope now recognises the generated frames by how they are handed over and shows what the game itself rendered: in the stats ("72 fps · 36 fps rendered"), as a second line on the FPS chart, and in the limit verdict, which now judges the game's own frames. Applies to new sessions.

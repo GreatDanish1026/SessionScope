@@ -214,6 +214,16 @@ function ChartBlock({ title, children, note }) {
   );
 }
 
+/** Gameplay averages for the latency chart. PC latency: the game's input
+ * sampling to the frame on screen (games with Reflex or XeLL markers).
+ * Keyboard/mouse: an input to the frame it changed, seconds with input only. */
+function latencyNote(session) {
+  const parts = [];
+  if (session.avgPcLatencyMs != null) parts.push(`PC latency ${num(session.avgPcLatencyMs)} ms on average`);
+  if (session.avgInputLatencyMs != null) parts.push(`keyboard/mouse to screen ${num(session.avgInputLatencyMs)} ms`);
+  return parts.length ? parts.join(" · ") : undefined;
+}
+
 function Timeline({ detail, compare }) {
   const s = detail.samples;
   const model = useMemo(() => {
@@ -283,6 +293,14 @@ function Timeline({ detail, compare }) {
       reads: (s.processReadMbps ?? []).some((v) => v != null)
         ? [{ label: "Data read", color: "var(--metric-reads)", values: a(s.processReadMbps), unit: "MB/s", digits: 1, fill: true }]
         : null,
+      latency: [
+        ...((s.pcLatencyMs ?? []).some((v) => v != null)
+          ? [{ label: "PC latency", color: "var(--metric-latency)", values: a(s.pcLatencyMs), unit: "ms", digits: 1 }]
+          : []),
+        ...((s.inputLatencyMs ?? []).some((v) => v != null)
+          ? [{ label: "Keyboard/mouse to screen", color: "var(--color-series-2)", values: a(s.inputLatencyMs), unit: "ms", digits: 1, points: 6 }]
+          : []),
+      ],
       stutterCount: stutterMarks.filter((v) => v != null).length,
     };
   }, [s, compare, detail.session.framesGenerated, detail.events]);
@@ -343,6 +361,11 @@ function Timeline({ detail, compare }) {
       {model.reads && (
         <ChartBlock title="Data read by the game (MB/s)" note="Disk or file cache; bursts at a stutter point to asset streaming">
           <UChart x={model.xs} series={model.reads} syncKey="session" height={110} shade={model.loading} marks={model.marks} />
+        </ChartBlock>
+      )}
+      {model.latency.length > 0 && (
+        <ChartBlock title="Latency (ms)" note={latencyNote(detail.session)}>
+          <UChart x={model.xs} series={model.latency} syncKey="session" height={110} shade={model.loading} marks={model.marks} />
         </ChartBlock>
       )}
       <ChartBlock title="Memory (GB)">

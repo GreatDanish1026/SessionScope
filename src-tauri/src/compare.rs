@@ -53,6 +53,8 @@ pub struct GroupStats {
     pub avg_cpu_busy_ms: Option<f64>,
     pub avg_gpu_busy_ms: Option<f64>,
     pub max_vram_mb: Option<f64>,
+    pub avg_pc_latency_ms: Option<f64>,
+    pub avg_input_latency_ms: Option<f64>,
     pub verdict: Verdict,
 }
 
@@ -72,6 +74,8 @@ struct Row {
     avg_cpu_busy_ms: Option<f64>,
     avg_gpu_busy_ms: Option<f64>,
     max_vram_mb: Option<f64>,
+    pc_latency_ms: Option<f64>,
+    input_latency_ms: Option<f64>,
     tags: Vec<String>,
     version: Option<String>,
     build: Option<String>,
@@ -116,7 +120,8 @@ fn rows(conn: &Connection, game_id: i64) -> Result<Vec<Row>, String> {
                     tags, game_version, game_build, gpu_driver,
                     CASE WHEN frames_presented > 0 THEN 1.0 * COALESCE(frames_generated, 0) / frames_presented ELSE 0 END,
                     CASE WHEN COALESCE(frames_generated, 0) > 0 THEN 1
-                         WHEN EXISTS (SELECT 1 FROM samples WHERE session_id = sessions.id AND generated IS NOT NULL) THEN 0 END
+                         WHEN EXISTS (SELECT 1 FROM samples WHERE session_id = sessions.id AND generated IS NOT NULL) THEN 0 END,
+                    avg_pc_latency_ms, avg_input_latency_ms
              FROM sessions
              WHERE game_id = ?1 AND ended_at IS NOT NULL AND avg_fps IS NOT NULL
              ORDER BY started_at",
@@ -141,6 +146,8 @@ fn rows(conn: &Connection, game_id: i64) -> Result<Vec<Row>, String> {
                 driver: r.get(12)?,
                 generated_share: r.get(13)?,
                 frame_generation: r.get::<_, Option<i64>>(14)?.map(|v| v != 0),
+                pc_latency_ms: r.get(15)?,
+                input_latency_ms: r.get(16)?,
                 setup: None,
             })
         })
@@ -245,6 +252,8 @@ fn stats(conn: &Connection, members: &[&Row]) -> GroupStats {
         avg_cpu_busy_ms: weighted(members, |r| r.avg_cpu_busy_ms),
         avg_gpu_busy_ms: weighted(members, |r| r.avg_gpu_busy_ms),
         max_vram_mb: members.iter().filter_map(|r| r.max_vram_mb).reduce(f64::max),
+        avg_pc_latency_ms: weighted(members, |r| r.pc_latency_ms),
+        avg_input_latency_ms: weighted(members, |r| r.input_latency_ms),
         ..Default::default()
     };
     if g.gameplay_ms > 0 {

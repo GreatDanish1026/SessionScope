@@ -9,7 +9,7 @@ import GroupCompare from "../components/GroupCompare";
 import GameCover, { artUrl } from "../components/GameCover";
 import PlaytimeBars from "../components/PlaytimeBars";
 import StoreBadge from "../components/StoreBadge";
-import TrendChart from "../components/TrendChart";
+import GameTrends from "../components/GameTrends";
 import { formatDuration, formatWhen } from "../lib/format";
 import { deleteGameHistory, getGameDetail, onEvent, renameGame } from "../services/app";
 
@@ -178,15 +178,6 @@ export default function GamePage({ gameId, live, onBack, onOpenSession }) {
   const playing = live.some((l) => l.gameId === game.id && l.confirmed);
   const byId = Object.fromEntries(sessions.map((s) => [s.id, s]));
   const captured = sessions.filter((s) => s.avgFps != null);
-  // Several sessions on one day: label points with the time as well.
-  const days = new Set(captured.map((s) => new Date(s.startedAt).toDateString()));
-  const pointLabel =
-    days.size < captured.length
-      ? (p) => new Date(p.startedAt).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })
-      : (p) => shortDate(p.startedAt);
-  const trend = [...captured]
-    .reverse()
-    .map((s) => ({ ...s, tooltipTitle: `${longDate(s.startedAt)} · ${formatDuration(s.durationMs)}` }));
 
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-6">
@@ -290,28 +281,7 @@ export default function GamePage({ gameId, live, onBack, onOpenSession }) {
             />
           </div>
 
-          <section className="card px-6 py-5">
-            <h2 className="mb-1 text-sm font-semibold">FPS by session</h2>
-            <p className="mb-4 text-xs text-[var(--color-ink-3)]">
-              Average and 1% low of each session, oldest to newest. Hover for details.
-            </p>
-            {trend.length >= 2 ? (
-              <TrendChart
-                points={trend}
-                onSelect={(p) => onOpenSession(p.id)}
-                unit="fps"
-                formatX={pointLabel}
-                series={[
-                  { key: "avgFps", label: "Average FPS", short: "avg", color: "var(--metric-fps)" },
-                  { key: "low1pctFps", label: "1% low", short: "1%", color: "var(--metric-frametime)" },
-                ]}
-              />
-            ) : (
-              <div className="py-8 text-center text-sm text-[var(--color-ink-3)]">
-                The trend appears after two sessions with frame data.
-              </div>
-            )}
-          </section>
+          <GameTrends sessions={sessions} onOpenSession={onOpenSession} />
 
           {captured.length >= 2 && <GroupCompare gameId={game.id} />}
 

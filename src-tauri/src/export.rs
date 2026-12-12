@@ -44,6 +44,7 @@ const SESSION_COLUMNS: &str = "
     ROUND(s.avg_process_cpu_pct, 1) AS avg_game_cpu_pct,
     ROUND(s.avg_cpu_temp_c, 1) AS avg_cpu_temp_c, ROUND(s.max_cpu_temp_c, 1) AS max_cpu_temp_c,
     ROUND(s.avg_cpu_busy_ms, 2) AS avg_cpu_busy_ms, ROUND(s.avg_gpu_time_ms, 2) AS avg_gpu_time_ms, ROUND(s.avg_gpu_busy_ms, 2) AS avg_gpu_busy_ms,
+    ROUND(s.avg_pc_latency_ms, 1) AS avg_pc_latency_ms, ROUND(s.avg_input_latency_ms, 1) AS avg_input_latency_ms,
     ROUND(s.max_vram_mb) AS max_vram_mb, ROUND(s.max_ram_mb) AS max_ram_mb,
     ROUND(s.max_process_ram_mb) AS max_game_ram_mb,
     s.tags, s.notes";
@@ -115,7 +116,8 @@ const SAMPLES_SQL: &str = "
     SELECT ROUND(t_ms / 1000.0, 1) AS t_s, ROUND(fps, 2) AS fps, ROUND(displayed_fps, 2) AS displayed_fps, ROUND(frame_p50_ms, 2) AS frame_p50_ms, ROUND(frame_p99_ms, 2) AS frame_p99_ms, ROUND(frame_max_ms, 2) AS frame_max_ms,
            frames, stutters, COALESCE(loading, 0) AS loading, ROUND(cpu_busy_ms, 2) AS cpu_busy_ms, ROUND(gpu_time_ms, 2) AS gpu_time_ms, ROUND(gpu_busy_ms, 2) AS gpu_busy_ms,
            ROUND(cpu_pct, 1) AS cpu_pct, ROUND(cpu_max_core_pct, 1) AS cpu_max_core_pct, ROUND(process_cpu_pct, 1) AS process_cpu_pct, ROUND(gpu_pct, 1) AS gpu_pct, ROUND(gpu_clock_mhz) AS gpu_clock_mhz, ROUND(gpu_mem_clock_mhz) AS gpu_mem_clock_mhz,
-           ROUND(gpu_temp_c, 1) AS gpu_temp_c, ROUND(gpu_power_w, 1) AS gpu_power_w, ROUND(gpu_fan_pct, 1) AS gpu_fan_pct, gpu_throttle, ROUND(vram_used_mb) AS vram_used_mb, ROUND(ram_used_mb) AS ram_used_mb, ROUND(process_ram_mb) AS process_ram_mb, ROUND(cpu_temp_c, 1) AS cpu_temp_c, ROUND(process_read_mbps, 1) AS process_read_mb_s
+           ROUND(gpu_temp_c, 1) AS gpu_temp_c, ROUND(gpu_power_w, 1) AS gpu_power_w, ROUND(gpu_fan_pct, 1) AS gpu_fan_pct, gpu_throttle, ROUND(vram_used_mb) AS vram_used_mb, ROUND(ram_used_mb) AS ram_used_mb, ROUND(process_ram_mb) AS process_ram_mb, ROUND(cpu_temp_c, 1) AS cpu_temp_c, ROUND(process_read_mbps, 1) AS process_read_mb_s,
+           ROUND(pc_latency_ms, 1) AS pc_latency_ms, ROUND(input_latency_ms, 1) AS input_latency_ms
     FROM samples WHERE session_id = ?1 ORDER BY t_ms";
 
 /// One session. CSV: one row per second. JSON: summary, seconds and the
@@ -201,6 +203,8 @@ mod tests {
     #[test]
     fn exports_every_session_column_from_a_real_schema() {
         let dir = std::env::temp_dir().join(format!("ss-exp-{}", std::process::id()));
+        // A process id can repeat: never reuse an earlier run's database.
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let conn = crate::db::open(&dir.join("t.db")).unwrap();
         conn.execute_batch(
