@@ -361,6 +361,8 @@ const CREDITS = [
   ["React", "Meta", "MIT", "interface"],
   ["Lucide", "Lucide contributors", "ISC", "icons"],
   ["PawnIO modules", "namazso", "LGPL-2.1", "CPU temperature"],
+  ["Dear ImGui", "Omar Cornut", "MIT", "in-game overlay"],
+  ["MinHook", "Tsuda Kageyu", "BSD-2-Clause", "in-game overlay"],
 ];
 
 /** The bold titles of changelog bullets ("- **Title:** text"), else the text. */

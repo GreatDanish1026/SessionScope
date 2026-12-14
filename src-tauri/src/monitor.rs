@@ -44,7 +44,7 @@ const FLUSH_EVERY: Duration = Duration::from_secs(5);
 /// Running summaries are saved so a crash keeps the session's numbers.
 const SUMMARY_EVERY: Duration = Duration::from_secs(30);
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveSession {
     pub game_id: i64,

@@ -34,12 +34,20 @@ if (-not (Test-Path node_modules)) {
     Invoke-Step 'npm install' { npm install }
 }
 
+# The in-game overlay DLL (C++, needs Visual Studio's C++ tools): built from overlay-hook
+# and bundled from src-tauri\resources\tools.
+function Build-Overlay {
+    Invoke-Step 'in-game overlay DLL' { powershell -NoProfile -ExecutionPolicy Bypass -File overlay-hook\build.ps1 }
+    Copy-Item overlay-hook\bin\SessionScopeOverlay.dll src-tauri\resources\tools\ -Force
+}
+
 if ($Test) {
     Invoke-Step 'cargo test' { cargo test --manifest-path src-tauri/Cargo.toml }
     return
 }
 
 if ($Dev) {
+    Build-Overlay
     Invoke-Step 'tauri dev' { npx tauri dev }
     return
 }
@@ -50,6 +58,7 @@ if ($Release) {
     if (-not (Test-Path $keyFile)) { throw "Signing key not found: $keyFile" }
     $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content $keyFile -Raw).Trim()
     $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ''
+    Build-Overlay
     try {
         Invoke-Step 'tauri build' { npx tauri build }
     } finally {
@@ -87,5 +96,6 @@ if ($Release) {
     return
 }
 
+Build-Overlay
 Invoke-Step 'tauri build (debug)' { npx tauri build --debug --no-bundle }
 Write-Host "Built: $PSScriptRoot\src-tauri\target\debug\sessionscope.exe" -ForegroundColor Green

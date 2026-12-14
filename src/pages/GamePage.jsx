@@ -10,6 +10,7 @@ import GameCover, { artUrl } from "../components/GameCover";
 import PlaytimeBars from "../components/PlaytimeBars";
 import StoreBadge from "../components/StoreBadge";
 import GameTrends from "../components/GameTrends";
+import InGameOverlayCard from "../components/InGameOverlayCard";
 import { formatDuration, formatWhen } from "../lib/format";
 import { deleteGameHistory, getGameDetail, onEvent, renameGame } from "../services/app";
 
@@ -241,6 +242,8 @@ export default function GamePage({ gameId, live, onBack, onOpenSession }) {
           onClose={() => setConfirming(false)}
         />
       )}
+
+      <InGameOverlayCard gameId={game.id} playing={playing} />
 
       {!sessions.length ? (
         <EmptyState

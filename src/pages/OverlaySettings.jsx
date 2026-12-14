@@ -7,16 +7,17 @@ import { setOverlaySettings } from "../services/app";
 /** The row a control sits in: its title names the control for screen readers. */
 const RowLabel = createContext(null);
 
-function Toggle({ checked, onChange, label }) {
+export function Toggle({ checked, onChange, label, labelledBy, disabled = false }) {
   const row = useContext(RowLabel);
   return (
     <button
       role="switch"
       aria-checked={checked}
       aria-label={label}
-      aria-labelledby={label ? undefined : row ?? undefined}
+      aria-labelledby={label ? undefined : (labelledBy ?? row ?? undefined)}
+      disabled={disabled}
       onClick={() => onChange(!checked)}
-      className="relative h-6 w-11 shrink-0 rounded-full transition-colors"
+      className="relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-40"
       style={{ background: checked ? "var(--color-accent)" : "var(--color-axis)" }}
     >
       <span
@@ -303,6 +304,18 @@ export default function OverlaySettings({ view, onChanged }) {
               </button>
             ))}
           </div>
+        </Row>
+        <Row
+          title="Inside games"
+          detail={
+            view.inGameNames?.length
+              ? `Drawn inside ${view.inGameNames.join(", ")}: for exclusive full screen, where this window can't show. Change it on the game's page.`
+              : "For games in exclusive full screen, where this window can't show: turn on \u201cDraw the overlay inside the game\u201d on the game's page."
+          }
+        >
+          <span className="tabular text-sm text-[var(--color-ink-2)]">
+            {view.inGameNames?.length ? `${view.inGameNames.length} game${view.inGameNames.length === 1 ? "" : "s"}` : "None"}
+          </span>
         </Row>
         {(view.rtssRunning || s.rtss) && (
           <Row

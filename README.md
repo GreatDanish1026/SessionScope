@@ -4,11 +4,11 @@ Automatic game performance tracking for Windows. SessionScope runs in the tray, 
 
 ![Home](docs/screenshots/home.png)
 
-**Version 1.4.0.** Free and open source (MIT). Windows 10 / 11, 64-bit.
+**Version 1.5.0.** Free and open source (MIT). Windows 10 / 11, 64-bit.
 
 ## Install
 
-Download `SessionScope_1.4.0_x64-setup.exe` from [Releases](https://github.com/GreatDanish1026/SessionScope/releases) and run it. It installs for your account only (no administrator prompt) and keeps itself up to date: new versions are offered in the sidebar and in Settings → About, and every update download is signature-checked before it installs. The installer itself is not code-signed yet, so Windows SmartScreen may ask you to confirm the first run (More info → Run anyway).
+Download `SessionScope_1.5.0_x64-setup.exe` from [Releases](https://github.com/GreatDanish1026/SessionScope/releases) and run it. It installs for your account only (no administrator prompt) and keeps itself up to date: new versions are offered in the sidebar and in Settings → About, and every update download is signature-checked before it installs. The installer itself is not code-signed yet, so Windows SmartScreen may ask you to confirm the first run (More info → Run anyway).
 
 On first start a short setup walks through:
 
@@ -82,16 +82,17 @@ Windows gives normal programs no CPU temperature, so SessionScope reads it throu
 
 ![Centered overlay](docs/screenshots/overlay-center.png)
 
-- SessionScope draws the overlay in its own see-through window: nothing is injected into the game and no other software is needed. It stays on top, ignores the mouse, never takes focus and is left out of Alt+Tab.
+- By default SessionScope draws the overlay in its own see-through window: nothing is loaded into the game and no other software is needed. It stays on top, ignores the mouse, never takes focus and is left out of Alt+Tab.
 - It appears while a logged game is the foreground window and hides when you switch away. Ctrl+Shift+F10 (changeable) turns it on and off.
 - Shows live FPS and frame time, the 1% low, a frame-time graph with spikes marked, GPU load / temperature / power, CPU load, temperature and busiest core, VRAM and RAM as used / total. The background is fully transparent by default; text has a crisp dark outline so it reads on bright and dark scenes. An optional backdrop can be raised in Settings.
 - Positions: the four corners (full card or compact line) or centered along the top or bottom edge (one line). Size, metrics and backdrop are set in Settings, with a live preview.
 - Works in borderless and windowed games, the usual mode for DX12. Exclusive fullscreen cannot show another window on top; Home says so for such a game. Tested with Resonance (DX12 borderless): present mode stays Hardware: Independent Flip with the overlay on.
+- **Overlay inside the game** (optional, per game, on the game's page): for exclusive-fullscreen games, SessionScope loads a small module (`SessionScopeOverlay.dll`, Dear ImGui + MinHook) into the game once it shows its first frames and draws the same overlay into the game's own frames. DirectX 11 and 12, 64-bit games only. HDR games (scRGB and HDR10) keep the overlay's colours, matched to Windows' SDR content brightness. Works with DLSS Frame Generation (tested in Resonance). Games with known anti-cheat (Easy Anti-Cheat, BattlEye, EA, Vanguard and others, found in the game folder or its process) are refused, because loading into them can be treated as cheating. The module writes a log next to SessionScope's own.
 - Optional: when RTSS is running, Settings offers "Also show in RTSS", which adds SessionScope's numbers to RTSS's on-screen display (that also reaches exclusive-fullscreen games). Off by default; nothing depends on it.
 
 ## Build
 
-Requirements: Rust (stable), Node.js 20+, WebView2 (part of Windows 11). `-Release` signs the installer for the updater with a key in `%USERPROFILE%\.tauri\sessionscope.key` and writes the installer, its signature and `latest.json` to `release\v<version>`. The release notes are the version's section of `CHANGELOG.md` (copied to `notes.md` and into `latest.json`); the app shows the same section once after it updates itself, so a version without a section fails the build and the tests.
+Requirements: Rust (stable), Node.js 20+, WebView2 (part of Windows 11), Visual Studio 2022 or Build Tools with the C++ workload (for the in-game overlay module in `overlay-hook`, built by `build.ps1`). `-Release` signs the installer for the updater with a key in `%USERPROFILE%\.tauri\sessionscope.key` and writes the installer, its signature and `latest.json` to `release\v<version>`. The release notes are the version's section of `CHANGELOG.md` (copied to `notes.md` and into `latest.json`); the app shows the same section once after it updates itself, so a version without a section fails the build and the tests.
 
 ```powershell
 .\build.ps1            # debug build -> src-tauri\target\debug\sessionscope.exe
@@ -116,4 +117,4 @@ Dark surfaces with a validated, colour-blind-safe series palette; each metric ke
 
 ## Credits
 
-Frame capture uses [PresentMon](https://github.com/GameTechDev/PresentMon) 2.5.1 by Intel (MIT). CPU temperature uses the [PawnIO](https://github.com/namazso/PawnIO.Modules) modules by namazso (LGPL-2.1, unmodified). Built with Tauri, React, uPlot, SQLite and Lucide icons.
+Frame capture uses [PresentMon](https://github.com/GameTechDev/PresentMon) 2.5.1 by Intel (MIT). CPU temperature uses the [PawnIO](https://github.com/namazso/PawnIO.Modules) modules by namazso (LGPL-2.1, unmodified). The in-game overlay uses [Dear ImGui](https://github.com/ocornut/imgui) 1.92.5 by Omar Cornut (MIT) and [MinHook](https://github.com/TsudaKageyu/minhook) by Tsuda Kageyu (BSD-2-Clause). Built with Tauri, React, uPlot, SQLite and Lucide icons.

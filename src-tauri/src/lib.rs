@@ -9,6 +9,7 @@ mod export;
 mod framestats;
 mod gpu;
 mod idle;
+mod ingame;
 mod games;
 mod library;
 mod matcher;
@@ -317,10 +318,76 @@ async fn join_perf_log_users(app: tauri::AppHandle) -> CmdResult<SettingsView> {
 struct OverlayView {
     settings: overlay::OverlaySettings,
     rtss_running: bool,
+    /// Names of the games drawn by the in-game overlay.
+    in_game_names: Vec<String>,
 }
 
 fn overlay_view(app: &tauri::AppHandle) -> OverlayView {
-    OverlayView { settings: app.state::<overlay::Overlay>().settings(), rtss_running: rtss::running() }
+    let settings = app.state::<overlay::Overlay>().settings();
+    let in_game_names = app
+        .try_state::<AppState>()
+        .and_then(|state| {
+            let conn = state.db.lock().ok()?;
+            Some(
+                settings
+                    .in_game_games
+                    .iter()
+                    .filter_map(|id| conn.query_row("SELECT name FROM games WHERE id = ?1", [id], |r| r.get(0)).ok())
+                    .collect(),
+            )
+        })
+        .unwrap_or_default();
+    OverlayView { settings, rtss_running: rtss::running(), in_game_names }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InGameView {
+    on: bool,
+    /// Why it can't be turned on (anti-cheat), if so.
+    blocked: Option<String>,
+    /// While the game runs: what the in-game overlay is doing.
+    status: Option<String>,
+}
+
+fn in_game_view(app: &tauri::AppHandle, state: &AppState, game_id: i64) -> CmdResult<InGameView> {
+    let overlay = app.state::<overlay::Overlay>();
+    let on = overlay.settings().in_game_games.contains(&game_id);
+    let blocked = with_db(state, |conn| Ok(ingame::blocked_reason(conn, game_id)))?;
+    let status = overlay
+        .in_game_status
+        .lock()
+        .ok()
+        .and_then(|s| s.as_ref().filter(|(id, _)| *id == game_id).map(|(_, text)| text.clone()));
+    Ok(InGameView { on, blocked, status })
+}
+
+#[tauri::command]
+fn get_in_game_overlay(app: tauri::AppHandle, state: tauri::State<'_, AppState>, game_id: i64) -> CmdResult<InGameView> {
+    in_game_view(&app, &state, game_id)
+}
+
+/// Turns the in-game overlay on or off for one game (refused for anti-cheat games).
+#[tauri::command]
+fn set_in_game_overlay(app: tauri::AppHandle, state: tauri::State<'_, AppState>, game_id: i64, on: bool) -> CmdResult<InGameView> {
+    if on {
+        if let Some(reason) = with_db(&state, |conn| Ok(ingame::blocked_reason(conn, game_id)))? {
+            return Err(reason);
+        }
+    }
+    let overlay = app.state::<overlay::Overlay>();
+    let mut settings = overlay.settings();
+    settings.in_game_games.retain(|id| *id != game_id);
+    if on {
+        settings.in_game_games.push(game_id);
+    }
+    let settings = settings.clean();
+    with_db(&state, |conn| overlay::save_settings(conn, &settings))?;
+    if let Ok(mut s) = overlay.settings.lock() {
+        *s = settings;
+    }
+    state.log.line(format!("In-game overlay {} for game {game_id}", if on { "on" } else { "off" }));
+    in_game_view(&app, &state, game_id)
 }
 
 #[tauri::command]
@@ -773,6 +840,7 @@ pub fn run() {
             let log = applog::AppLog::new(data_dir.join("sessionscope.log"));
             games::seed_session_floor(&conn, &[data_dir.join("sessionscope.log"), data_dir.join("sessionscope.log.old")]);
             games::events_from_log(&conn, &[data_dir.join("sessionscope.log"), data_dir.join("sessionscope.log.old")]);
+            ingame::prune_logs(&data_dir, 20, std::time::Duration::from_secs(14 * 24 * 3600));
             log.line(format!(
                 "SessionScope {} started{}",
                 app.package_info().version,
@@ -860,6 +928,8 @@ pub fn run() {
             join_perf_log_users,
             get_overlay_settings,
             set_overlay_settings,
+            get_in_game_overlay,
+            set_in_game_overlay,
             overlay_content_size,
             get_game_detail,
             get_compare_options,

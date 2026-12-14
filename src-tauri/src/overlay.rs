@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
 
 use crate::games;
+use crate::ingame::{self, Figures};
 use crate::monitor::{LiveSession, Monitor};
 use crate::rtss;
 
@@ -45,6 +46,9 @@ pub struct OverlaySettings {
     pub show_memory: bool,
     /// Also write a short summary to RTSS's OSD when RTSS runs.
     pub rtss: bool,
+    /// Games (ids) drawn by the in-game overlay instead of the window: for
+    /// exclusive full screen, where no window shows over the game.
+    pub in_game_games: Vec<i64>,
 }
 
 impl Default for OverlaySettings {
@@ -62,6 +66,7 @@ impl Default for OverlaySettings {
             show_cpu: true,
             show_memory: true,
             rtss: false,
+            in_game_games: Vec::new(),
         }
     }
 }
@@ -79,6 +84,8 @@ impl OverlaySettings {
             self.layout = "full".into();
         }
         self.opacity = self.opacity.clamp(0.0, 1.0);
+        self.in_game_games.sort_unstable();
+        self.in_game_games.dedup();
         self
     }
 }
@@ -106,6 +113,8 @@ pub struct OverlayData {
 
 pub struct Overlay {
     pub settings: Mutex<OverlaySettings>,
+    /// The followed game's in-game overlay state, for its page: (game id, text).
+    pub in_game_status: Mutex<Option<(i64, String)>>,
     /// Logical size the page reported for its content.
     content: Mutex<(f64, f64)>,
     stop: AtomicBool,
@@ -120,6 +129,7 @@ impl Overlay {
 pub fn init(app: &AppHandle, settings: OverlaySettings) {
     app.manage(Overlay {
         settings: Mutex::new(settings),
+        in_game_status: Mutex::new(None),
         content: Mutex::new((320.0, 220.0)),
         stop: AtomicBool::new(false),
     });
@@ -154,6 +164,8 @@ fn run(app: AppHandle) {
     let mut rtss_active = false;
     let mut shown = false;
     let mut creating = false;
+    let mut in_game: Option<InGame> = None;
+    let mut hotkey_checked = Instant::now();
     loop {
         let started = Instant::now();
         let Some(overlay) = app.try_state::<Overlay>() else { break };
@@ -161,6 +173,10 @@ fn run(app: AppHandle) {
             break;
         }
         let settings = overlay.settings();
+        if hotkey_checked.elapsed() >= Duration::from_secs(5) {
+            hotkey_checked = Instant::now();
+            claim_hotkey(&app, &settings.hotkey);
+        }
         let focus = app.try_state::<Monitor>().and_then(|m| m.focus());
         let window = app.get_webview_window(LABEL);
 
@@ -187,7 +203,37 @@ fn run(app: AppHandle) {
             rtss_active = false;
         }
 
-        match (&focus, settings.enabled) {
+        // The in-game overlay (games the user turned it on for) is fed whether or
+        // not the overlay is on: the DLL hides itself when told to.
+        let drawn_in_game = match &focus {
+            Some((game, frames)) if settings.in_game_games.contains(&game.game_id) => {
+                let fg = foreground_window();
+                let visible = settings.enabled && fg.is_some_and(|(_, pid)| pid == game.pid);
+                let (rate, recent) = match frames.lock() {
+                    Ok(f) => (f.live_rate(games::now_ms()), f.recent_frames(GRAPH_FRAMES)),
+                    Err(_) => (None, Vec::new()),
+                };
+                // The game's monitor, read while the game is in front (kept otherwise).
+                let screen = if visible { fg.and_then(|(hwnd, _)| monitor_scale(&app, hwnd)) } else { None };
+                let figures = Figures {
+                    visible,
+                    fps: rate.map(|r| r.0),
+                    frame_ms: rate.map(|r| r.1),
+                    frames: recent,
+                    ui_scale: 1.0,
+                    screen_height: 0,
+                };
+                tick_in_game(&app, &mut in_game, game, &settings, figures, screen)
+            }
+            _ => {
+                if in_game.take().is_some() {
+                    set_status(&app, None);
+                }
+                false
+            }
+        };
+
+        match (&focus, settings.enabled && !drawn_in_game) {
             (Some((game, frames)), true) => {
                 let fg = foreground_window();
                 let game_in_front = fg.is_some_and(|(_, pid)| pid == game.pid);
@@ -228,6 +274,12 @@ fn run(app: AppHandle) {
                     }
                 }
             }
+            (Some(_), false) if drawn_in_game => {
+                if let (Some(w), true) = (&window, shown) {
+                    hide_native(w);
+                }
+                shown = false;
+            }
             _ => {
                 if let Some(w) = window {
                     let _ = w.destroy();
@@ -242,6 +294,135 @@ fn run(app: AppHandle) {
             std::thread::sleep(TICK - spent);
         }
     }
+}
+
+/// The in-game overlay for the followed game's process.
+struct InGame {
+    shared: Option<ingame::Shared>,
+    pid: u32,
+    loaded: bool,
+    /// Set once loading is refused or fails: not retried for this process.
+    gave_up: bool,
+    last_frames: u32,
+    frames_changed: Instant,
+    failure_logged: bool,
+    /// Last known display scale and height of the game's monitor.
+    screen: Option<(f64, u32)>,
+}
+
+/// A hotkey another program held when SessionScope started (or that was freed
+/// since) is taken over once it is free.
+fn claim_hotkey(app: &AppHandle, hotkey: &str) {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let shortcuts = app.global_shortcut();
+    if !shortcuts.is_registered(hotkey) && shortcuts.register(hotkey).is_ok() {
+        log_line(app, format!("Overlay hotkey {hotkey} registered"));
+    }
+}
+
+fn set_status(app: &AppHandle, status: Option<(i64, String)>) {
+    if let Some(o) = app.try_state::<Overlay>() {
+        if let Ok(mut s) = o.in_game_status.lock() {
+            *s = status;
+        }
+    }
+}
+
+fn log_line(app: &AppHandle, line: String) {
+    if let Some(state) = app.try_state::<crate::AppState>() {
+        state.log.line(line);
+    }
+}
+
+/// Publishes figures to the game's DLL, loads the DLL once frames flow, and
+/// says whether it is drawing (frames advancing in the last 1.5 s).
+fn tick_in_game(
+    app: &AppHandle,
+    slot: &mut Option<InGame>,
+    game: &LiveSession,
+    settings: &OverlaySettings,
+    mut figures: Figures,
+    screen: Option<(f64, u32)>,
+) -> bool {
+    if slot.as_ref().is_none_or(|s| s.pid != game.pid) {
+        let data_dir = app.try_state::<crate::AppState>().map(|s| s.data_dir.clone()).unwrap_or_default();
+        let shared = match ingame::Shared::create(game.pid, &data_dir) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                log_line(app, format!("    In-game overlay off for {}: {e}", game.name));
+                None
+            }
+        };
+        let gave_up = shared.is_none();
+        *slot = Some(InGame {
+            shared,
+            pid: game.pid,
+            loaded: false,
+            gave_up,
+            last_frames: 0,
+            frames_changed: Instant::now(),
+            failure_logged: false,
+            screen: None,
+        });
+    }
+    let Some(state) = slot.as_mut() else { return false };
+    if screen.is_some() {
+        state.screen = screen;
+    }
+    if let Some((scale, height)) = state.screen {
+        figures.ui_scale = scale;
+        figures.screen_height = height;
+    }
+    let Some(shared) = state.shared.as_ref() else { return false };
+    shared.write(game, settings, &figures, games::now_ms());
+
+    if !state.loaded && !state.gave_up && figures.fps.is_some() {
+        // Loaded once the game presents frames (its graphics libraries are in by then),
+        // never into a game with anti-cheat (its folder, or modules it has loaded).
+        let blocked = app
+            .try_state::<crate::AppState>()
+            .and_then(|s| s.db.lock().ok().and_then(|conn| ingame::blocked_reason(&conn, game.game_id)))
+            .or_else(|| ingame::anti_cheat_in_process(game.pid).map(ingame::blocked_text));
+        let result = match (blocked, ingame::dll_path(app)) {
+            (Some(reason), _) => Err(reason),
+            (None, None) => Err(format!("{} is missing from SessionScope's folder", ingame::DLL_FILE)),
+            (None, Some(dll)) => ingame::load_into(game.pid, &dll),
+        };
+        match result {
+            Ok(()) => {
+                state.loaded = true;
+                log_line(app, format!("    In-game overlay loaded into {} (pid {})", game.exe, game.pid));
+            }
+            Err(e) => {
+                state.gave_up = true;
+                log_line(app, format!("    In-game overlay not loaded into {}: {e}", game.exe));
+                set_status(app, Some((game.game_id, format!("Not loaded: {e}"))));
+                return false;
+            }
+        }
+    }
+
+    let status = shared.status();
+    if status.state == ingame::DLL_FAILED && !state.failure_logged {
+        state.failure_logged = true;
+        log_line(app, format!("    In-game overlay could not draw in {} (details: overlay-{}.log)", game.exe, game.pid));
+    }
+    if status.frames != state.last_frames {
+        state.last_frames = status.frames;
+        state.frames_changed = Instant::now();
+    }
+    let drawing = status.state == ingame::DLL_DRAWING && state.frames_changed.elapsed() < Duration::from_millis(1500);
+    let text = if drawing {
+        format!("Drawing inside the game (DirectX {})", status.api)
+    } else if status.state == ingame::DLL_FAILED {
+        format!("Could not draw in this game: details in overlay-{}.log in SessionScope's data folder", game.pid)
+    } else if !state.loaded {
+        "Starts when the game shows its first frames".to_string()
+    } else {
+        "Loaded: waiting for the game to draw".to_string()
+    };
+    set_status(app, Some((game.game_id, text)));
+    drawing
 }
 
 fn create(app: &AppHandle) {
@@ -270,6 +451,18 @@ fn create(app: &AppHandle) {
         }
         Err(e) => eprintln!("Could not create the overlay: {e}"),
     }
+}
+
+/// Windows' display scale of the monitor showing `hwnd`, and its height (physical px).
+fn monitor_scale(app: &AppHandle, hwnd: isize) -> Option<(f64, u32)> {
+    let (left, top, _, bottom) = win::monitor_rect(hwnd)?;
+    let scale = app
+        .available_monitors()
+        .ok()?
+        .into_iter()
+        .find(|m| m.position().x == left && m.position().y == top)
+        .map(|m| m.scale_factor())?;
+    Some((scale, (bottom - top).max(0) as u32))
 }
 
 /// Moves the overlay to its corner of the game's monitor and keeps it topmost.

@@ -2,6 +2,14 @@
 
 SessionScope shows the newest section once after it updates itself (Settings → About → What's new shows it again). Each section is also the release's notes on GitHub.
 
+## 1.5.0
+
+- **Overlay inside the game (optional, per game):** games in exclusive fullscreen hide every other window, so the overlay could not show there. A game's page now has an "Overlay inside the game" switch: with it on, SessionScope draws the same overlay in the game's own frames (DirectX 11 and 12, 64-bit games). It loads once the game shows its first frames, looks and sizes like the regular overlay, and follows the same settings and hotkey. The card says whether it is drawing and why not when it can't. The see-through window stays the default for every other game.
+- **Games with anti-cheat are left alone:** drawing inside a game means loading into it, which anti-cheat can treat as cheating. The switch is turned off for games with Easy Anti-Cheat, BattlEye, EA anti-cheat, Vanguard and other known anti-cheat, found in the game's folder or its running process, and the card says which one.
+- **HDR:** in HDR games the in-game overlay keeps its colours and brightness, matched to Windows' SDR content brightness, and follows the game when it switches HDR on or off.
+- **Works with frame generation:** checked with DLSS Frame Generation in Resonance: the overlay stays steady on generated frames and frame generation keeps its full gain.
+- **Hotkey taken back:** when another copy of SessionScope held the overlay hotkey, this one now takes it as soon as it is free instead of going without until a restart.
+
 ## 1.4.0
 
 - **Latency:** sessions record PC latency, from input to the frame on screen, in games that fully support NVIDIA Reflex or Intel XeLL latency reporting (Resonance does; some games with Reflex don't answer the measurement and show none), and how long a keyboard or mouse input takes to reach the screen (controllers can't be measured). The session page charts both with their gameplay averages, and before and after compares them.

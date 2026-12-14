@@ -25,6 +25,8 @@ permissions = [
   "allow-join-perf-log-users",
   "allow-get-overlay-settings",
   "allow-set-overlay-settings",
+  "allow-get-in-game-overlay",
+  "allow-set-in-game-overlay",
   "allow-overlay-content-size",
   "allow-get-game-detail",
   "allow-get-compare-options",

@@ -5,6 +5,10 @@ src-tauri/gen/
 *.log
 .vscode/
 release/
+# The in-game overlay DLL is built from overlay-hook by build.ps1.
+overlay-hook/bin/
+overlay-hook/obj/
+src-tauri/resources/tools/SessionScopeOverlay.dll
 
 # Signing keys never belong in the repo (the updater key lives in %USERPROFILE%\.tauri).
 *.key
