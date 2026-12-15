@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-finish-experiment"
+description = "Enables the finish_experiment command without any pre-configured scope."
+commands.allow = ["finish_experiment"]
+
+[[permission]]
+identifier = "deny-finish-experiment"
+description = "Denies the finish_experiment command without any pre-configured scope."
+commands.deny = ["finish_experiment"]

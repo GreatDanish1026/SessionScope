@@ -9,6 +9,7 @@ import Setup from "./pages/Setup";
 import Games from "./pages/Games";
 import Home from "./pages/Home";
 import Settings from "./pages/Settings";
+import PcChecks from "./pages/PcChecks";
 import {
   dismissWhatsNew,
   getAppStatus,
@@ -145,6 +146,7 @@ export default function App() {
           <GamePage key={gameId} gameId={gameId} live={live} onBack={() => setPage("games")} onOpenSession={openSession} />
         )}
         {page === "sessions" && <Sessions games={games} onOpen={openSession} />}
+        {page === "checks" && <PcChecks />}
         {page === "session" && sessionId != null && (
           <SessionPage
             key={sessionId}

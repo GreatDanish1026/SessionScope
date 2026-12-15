@@ -11,6 +11,8 @@ import PlaytimeBars from "../components/PlaytimeBars";
 import StoreBadge from "../components/StoreBadge";
 import GameTrends from "../components/GameTrends";
 import InGameOverlayCard from "../components/InGameOverlayCard";
+import DriverSettingsCard from "../components/DriverSettingsCard";
+import ExperimentsCard from "../components/ExperimentsCard";
 import { formatDuration, formatWhen } from "../lib/format";
 import { deleteGameHistory, getGameDetail, onEvent, renameGame } from "../services/app";
 
@@ -285,6 +287,10 @@ export default function GamePage({ gameId, live, onBack, onOpenSession }) {
           </div>
 
           <GameTrends sessions={sessions} onOpenSession={onOpenSession} />
+
+          <DriverSettingsCard gameId={game.id} />
+
+          <ExperimentsCard gameId={game.id} avgFps={game.avgFps} playing={playing} />
 
           {captured.length >= 2 && <GroupCompare gameId={game.id} />}
 

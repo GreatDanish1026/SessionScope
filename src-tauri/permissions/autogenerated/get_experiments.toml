@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-experiments"
+description = "Enables the get_experiments command without any pre-configured scope."
+commands.allow = ["get_experiments"]
+
+[[permission]]
+identifier = "deny-get-experiments"
+description = "Denies the get_experiments command without any pre-configured scope."
+commands.deny = ["get_experiments"]

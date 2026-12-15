@@ -1,9 +1,10 @@
-import { Activity, ArrowUpCircle, Gamepad2, History, LayoutDashboard, Settings } from "lucide-react";
+import { Activity, ArrowUpCircle, Gamepad2, History, LayoutDashboard, Settings, Stethoscope } from "lucide-react";
 
 export const NAV = [
   { id: "home", label: "Home", icon: LayoutDashboard },
   { id: "games", label: "Games", icon: Gamepad2 },
   { id: "sessions", label: "Sessions", icon: History },
+  { id: "checks", label: "PC checks", icon: Stethoscope },
   { id: "settings", label: "Settings", icon: Settings },
 ];
 

@@ -60,6 +60,16 @@ export const setOverlaySettings = (settings) => invoke("set_overlay_settings", {
 export const getInGameOverlay = (gameId) => invoke("get_in_game_overlay", { gameId });
 export const setInGameOverlay = (gameId, on) => invoke("set_in_game_overlay", { gameId, on });
 
+export const getPcChecks = () => invoke("get_pc_checks");
+export const runPcCheckAction = (action) => invoke("run_pc_check_action", { action });
+export const getGameDriverSettings = (gameId) => invoke("get_game_driver_settings", { gameId });
+export const setGameDriverSetting = (gameId, setting, choice, number = null) =>
+  invoke("set_game_driver_setting", { gameId, setting, choice, number });
+export const getExperiments = (gameId) => invoke("get_experiments", { gameId });
+export const startExperiment = (gameId, name, trial) => invoke("start_experiment", { gameId, name, trial });
+export const finishExperiment = (id, keep) => invoke("finish_experiment", { id, keep });
+export const deleteExperiment = (id) => invoke("delete_experiment", { id });
+
 /** Subscribe to a backend event; returns an unsubscribe function for useEffect. */
 export function onEvent(name, handler) {
   const pending = listen(name, (event) => handler(event.payload));

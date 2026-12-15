@@ -2,6 +2,13 @@
 
 SessionScope shows the newest section once after it updates itself (Settings → About → What's new shows it again). Each section is also the release's notes on GitHub.
 
+## 1.6.0
+
+- **PC checks (new page):** Windows, BIOS and driver settings with a measurable effect on games, read without changing anything: Memory Integrity, SMT, hardware-accelerated GPU scheduling, Game Mode, Xbox Game Bar background recording, optimizations for windowed games (and which of your games still showed frames the slower copying way), power plan, Resizable BAR, the NVIDIA shader cache size, memory speed (XMP / EXPO) and the drives your games are on. Each says what it does, the trade-off, and opens the right Windows page. The one thing it can do itself is set the NVIDIA shader cache to unlimited.
+- **NVIDIA driver settings per game, without the NVIDIA app:** a game's page has the NVIDIA app's per-game settings: max frame rate, vertical sync, low latency mode, preferred refresh rate, power management mode, DLSS overrides (Super Resolution model and mode, Ray Reconstruction model, Multi Frame Generation fixed 2x to 6x or dynamic with its target frame rate) and Resizable BAR. Each shows what applies by default (global or NVIDIA's own for the game) and can be set or put back to default directly. They are saved in the game's NVIDIA driver profile, the same place the NVIDIA app uses. Games NVIDIA made a profile for need administrator rights to change, so Windows asks first; other games get a "SessionScope: <game>" profile without asking.
+- **Experiments:** try one change on a game for a few sessions (Memory Integrity, SMT, a driver frame cap or Resizable BAR) and get a verdict: after 20 minutes of play on each side, SessionScope compares the sessions with and without it and only calls it better or worse when the difference is bigger than your sessions vary on their own. Frame caps are judged on smoothness. Driver changes can be kept or undone with one click.
+- **PC state per session:** every session records Memory Integrity, SMT and the game's driver frame cap and Resizable BAR, and before and after can compare sessions by them.
+
 ## 1.5.0
 
 - **Overlay inside the game (optional, per game):** games in exclusive fullscreen hide every other window, so the overlay could not show there. A game's page now has an "Overlay inside the game" switch: with it on, SessionScope draws the same overlay in the game's own frames (DirectX 11 and 12, 64-bit games). It loads once the game shows its first frames, looks and sizes like the regular overlay, and follows the same settings and hotkey. The card says whether it is drawing and why not when it can't. The see-through window stays the default for every other game.

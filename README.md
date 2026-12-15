@@ -4,11 +4,11 @@ Automatic game performance tracking for Windows. SessionScope runs in the tray, 
 
 ![Home](docs/screenshots/home.png)
 
-**Version 1.5.0.** Free and open source (MIT). Windows 10 / 11, 64-bit.
+**Version 1.6.0.** Free and open source (MIT). Windows 10 / 11, 64-bit.
 
 ## Install
 
-Download `SessionScope_1.5.0_x64-setup.exe` from [Releases](https://github.com/GreatDanish1026/SessionScope/releases) and run it. It installs for your account only (no administrator prompt) and keeps itself up to date: new versions are offered in the sidebar and in Settings → About, and every update download is signature-checked before it installs. The installer itself is not code-signed yet, so Windows SmartScreen may ask you to confirm the first run (More info → Run anyway).
+Download `SessionScope_1.6.0_x64-setup.exe` from [Releases](https://github.com/GreatDanish1026/SessionScope/releases) and run it. It installs for your account only (no administrator prompt) and keeps itself up to date: new versions are offered in the sidebar and in Settings → About, and every update download is signature-checked before it installs. The installer itself is not code-signed yet, so Windows SmartScreen may ask you to confirm the first run (More info → Run anyway).
 
 On first start a short setup walks through:
 
@@ -47,6 +47,12 @@ Uninstall from Windows Settings → Apps. The uninstaller asks whether to delete
 - Cover art comes from Steam's own local cache first (no download). For the rest, SessionScope asks Steam's public store once per game: by app id for Steam games, by name for games from other stores (only an exact title or an edition of it is accepted). Images are kept in the data folder. Settings → Library turns downloads off.
 
 ![Game page](docs/screenshots/game.png)
+
+## PC checks and experiments
+
+- **PC checks** (sidebar) reads Windows, BIOS and driver settings that affect games: Memory Integrity, SMT, hardware-accelerated GPU scheduling, Game Mode, Game Bar background recording, optimizations for windowed games, power plan, Resizable BAR, the NVIDIA shader cache, memory speed and the drives your recent games are on. It explains each one and opens the right Windows page; it changes nothing itself except the NVIDIA shader cache size, on request.
+- **NVIDIA driver settings** on a game's page are the NVIDIA app's per-game settings (max frame rate, V-Sync, low latency mode, refresh rate, power mode, DLSS overrides including dynamic Multi Frame Generation, Resizable BAR), read and written through NVAPI's driver profiles, so they work without the NVIDIA app installed. Profiles NVIDIA made for a game need administrator rights: SessionScope then asks Windows and writes only that setting with a short-lived copy of itself (`--nvdrs-set`, which accepts nothing but these settings).
+- **Experiments** on a game's page change one thing (Memory Integrity, SMT, a driver frame cap or Resizable BAR) for a few sessions and compare them with the sessions without it. Each session records that state, so the verdict uses only matching sessions; it needs 20 minutes of play per side and calls a result only when it is larger than the session-to-session spread.
 
 ## Session analysis
 

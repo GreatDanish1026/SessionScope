@@ -263,6 +263,28 @@ const MIGRATIONS: &[&str] = &[
              avg_input_latency_ms = (SELECT CASE WHEN COUNT(input_latency_ms) >= 30 THEN AVG(input_latency_ms) END
                                      FROM samples WHERE session_id = sessions.id AND COALESCE(loading, 0) = 0);
     "#,
+    // 18: PC state per session (Memory Integrity, SMT, driver frame cap and
+    // Resizable BAR) and experiments that compare sessions by it
+    r#"
+    CREATE TABLE session_system (
+        session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        name       TEXT NOT NULL,
+        value      TEXT NOT NULL,
+        PRIMARY KEY (session_id, name)
+    ) WITHOUT ROWID;
+    CREATE TABLE experiments (
+        id         INTEGER PRIMARY KEY,
+        game_id    INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+        name       TEXT NOT NULL,
+        baseline   TEXT NOT NULL,
+        trial      TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        ended_at   INTEGER,
+        outcome    TEXT,
+        restore    INTEGER  -- driver settings: the game's own value before (NULL = none)
+    );
+    CREATE INDEX experiments_game ON experiments(game_id, started_at);
+    "#,
 ];
 
 const LOADING_MIGRATION: i64 = 7;

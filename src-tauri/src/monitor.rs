@@ -686,6 +686,11 @@ impl Worker {
                             "Game started: {} ({exe}, pid {pid}) session {session_id}",
                             name(game_id)
                         ));
+                        let read_at = Instant::now();
+                        let state = crate::pccheck::session_state(&exe);
+                        crate::pccheck::save_session_state(conn, session_id, &state);
+                        let list: Vec<String> = state.iter().map(|(n, v)| format!("{n}: {v}")).collect();
+                        self.log.line(format!("  PC: {} ({} ms)", list.join(", "), read_at.elapsed().as_millis()));
                     }
                     Err(e) => self.log.line(format!("Could not start session: {e}")),
                 }

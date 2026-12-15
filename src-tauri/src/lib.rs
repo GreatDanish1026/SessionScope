@@ -28,6 +28,10 @@ mod tracker;
 mod version;
 mod whats_new;
 mod setup;
+mod experiments;
+pub mod gamedriver;
+mod nvdrs;
+mod pccheck;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -659,7 +663,10 @@ fn open_target(state: tauri::State<'_, AppState>, target: String) -> CmdResult<(
         "releases" => format!("{REPO_URL}/releases"),
         "issues" => format!("{REPO_URL}/issues"),
         "license" => format!("{REPO_URL}/blob/main/LICENSE"),
-        other => return Err(format!("Unknown place: {other}")),
+        other => match pccheck::settings_uri(other) {
+            Some(uri) => uri.to_string(),
+            None => return Err(format!("Unknown place: {other}")),
+        },
     };
     std::process::Command::new(sensors::windows_dir().join("explorer.exe"))
         .arg(arg)
@@ -693,6 +700,126 @@ fn compare_groups(
     b: compare::GroupKey,
 ) -> CmdResult<compare::Comparison> {
     with_db(&state, |conn| compare::compare(conn, game_id, &a, &b))
+}
+
+/// PC checks: Windows, BIOS and driver settings that affect games.
+#[tauri::command]
+async fn get_pc_checks(app: tauri::AppHandle) -> CmdResult<Vec<pccheck::Check>> {
+    // NVAPI and SMBIOS reads take a moment: off the main thread.
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        with_db(&state, |conn| Ok(pccheck::checks(conn)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// A PC check's own action (only fixed ones; see pccheck.rs).
+/// Runs `f` off the main thread: driver writes can wait for a Windows
+/// permission prompt, and the window must keep drawing meanwhile.
+async fn off_main<T: Send + 'static>(
+    app: tauri::AppHandle,
+    f: impl FnOnce(&AppState) -> CmdResult<T> + Send + 'static,
+) -> CmdResult<T> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        f(&state)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn run_pc_check_action(app: tauri::AppHandle, action: String) -> CmdResult<()> {
+    off_main(app, move |state| run_pc_check_action_now(state, action)).await
+}
+
+fn run_pc_check_action_now(state: &AppState, action: String) -> CmdResult<()> {
+    let result = match action.as_str() {
+        "shader-cache-unlimited" => pccheck::shader_cache_unlimited(),
+        other => Err(format!("Unknown action: {other}")),
+    };
+    state.log.line(format!("PC check action {action}: {}", result.as_ref().map(|_| "done".to_string()).unwrap_or_else(|e| e.clone())));
+    result
+}
+
+#[tauri::command]
+async fn get_game_driver_settings(app: tauri::AppHandle, game_id: i64) -> CmdResult<gamedriver::DriverSettings> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        with_db(&state, |conn| Ok(gamedriver::settings(conn, game_id)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Sets one of a game's NVIDIA driver settings: `choice` 0 = Default,
+/// i = the setting's i-th option; the frame cap takes `number`.
+#[tauri::command]
+async fn set_game_driver_setting(
+    app: tauri::AppHandle,
+    game_id: i64,
+    setting: String,
+    choice: usize,
+    number: Option<u32>,
+) -> CmdResult<()> {
+    off_main(app, move |state| {
+        let target = with_db(state, |conn| gamedriver::target(conn, game_id))?;
+        let result = gamedriver::set_control(&target, &setting, choice, number);
+        state.log.line(format!(
+            "Driver setting {setting} = choice {choice}{} for game {game_id}: {}",
+            number.map(|v| format!(" ({v})")).unwrap_or_default(),
+            result.as_ref().map(|_| "saved".to_string()).unwrap_or_else(|e| e.clone())
+        ));
+        result
+    })
+    .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GameExperiments {
+    offers: Vec<experiments::Offer>,
+    experiments: Vec<experiments::Experiment>,
+}
+
+#[tauri::command]
+async fn get_experiments(app: tauri::AppHandle, game_id: i64) -> CmdResult<GameExperiments> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        with_db(&state, |conn| Ok(GameExperiments { offers: experiments::offers(conn, game_id), experiments: experiments::list(conn, game_id) }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn start_experiment(app: tauri::AppHandle, game_id: i64, name: String, trial: Option<String>) -> CmdResult<i64> {
+    off_main(app, move |state| {
+        let result = with_db(state, |conn| experiments::start(conn, game_id, &name, trial.clone()));
+        state.log.line(format!(
+            "Experiment {name} ({}) for game {game_id}: {}",
+            trial.unwrap_or_default(),
+            result.as_ref().map(|id| format!("started, id {id}")).unwrap_or_else(|e| e.clone())
+        ));
+        result
+    })
+    .await
+}
+
+#[tauri::command]
+async fn finish_experiment(app: tauri::AppHandle, id: i64, keep: bool) -> CmdResult<()> {
+    off_main(app, move |state| {
+        let result = with_db(state, |conn| experiments::finish(conn, id, keep));
+        state.log.line(format!("Experiment {id} {}: {:?}", if keep { "kept" } else { "undone" }, result));
+        result
+    })
+    .await
+}
+
+#[tauri::command]
+fn delete_experiment(state: tauri::State<'_, AppState>, id: i64) -> CmdResult<()> {
+    with_db(&state, |conn| experiments::delete(conn, id))
 }
 
 /// This version's notes when they have not been shown since the update.
@@ -937,6 +1064,14 @@ pub fn run() {
             get_release_notes,
             dismiss_whats_new,
             compare_groups,
+            get_pc_checks,
+            run_pc_check_action,
+            get_game_driver_settings,
+            set_game_driver_setting,
+            get_experiments,
+            start_experiment,
+            finish_experiment,
+            delete_experiment,
             get_session_detail,
             list_sessions,
             set_session_notes,

@@ -88,6 +88,8 @@ struct Row {
     frame_generation: Option<bool>,
     /// Setup item names and "name version" labels; None when never scanned.
     setup: Option<Vec<crate::setup::Item>>,
+    /// Recorded PC state as "Name: value" labels (see pccheck.rs).
+    system: Vec<String>,
 }
 
 impl Row {
@@ -107,6 +109,7 @@ impl Row {
             "setup" => self.setup.as_ref().is_some_and(|items| items.iter().any(|i| i.name == key.value) != key.without),
             "setup_version" => self.setup.as_ref().is_some_and(|items| items.iter().any(|i| i.label() == key.value)),
             "frame_generation" => self.frame_generation.is_some_and(|used| used != key.without),
+            "system" => self.system.iter().any(|s| s == &key.value),
             kind => self.value(kind) == Some(key.value.as_str()),
         }
     }
@@ -149,6 +152,7 @@ fn rows(conn: &Connection, game_id: i64) -> Result<Vec<Row>, String> {
                 pc_latency_ms: r.get(15)?,
                 input_latency_ms: r.get(16)?,
                 setup: None,
+                system: Vec::new(),
             })
         })
         .map_err(|e| format!("Could not list sessions: {e}"))?
@@ -157,6 +161,7 @@ fn rows(conn: &Connection, game_id: i64) -> Result<Vec<Row>, String> {
     let mut rows = rows;
     for row in &mut rows {
         row.setup = crate::games::session_setup(conn, row.id);
+        row.system = crate::pccheck::session_labels(conn, row.id);
     }
     Ok(rows)
 }
@@ -209,6 +214,24 @@ pub fn group_options(conn: &Connection, game_id: i64) -> Result<Vec<GroupOption>
     if rows.iter().any(|r| r.matches(&fg)) && rows.iter().any(|r| r.matches(&no_fg)) {
         add(no_fg);
         add(fg);
+    }
+    // PC state (Memory Integrity, SMT, driver settings): each value, when a
+    // game ran with two or more.
+    let mut system: BTreeMap<String, BTreeMap<String, i64>> = BTreeMap::new();
+    for r in &rows {
+        for label in &r.system {
+            if let Some((name, _)) = label.split_once(": ") {
+                let last = system.entry(name.to_string()).or_default().entry(label.clone()).or_insert(r.started_at);
+                *last = (*last).max(r.started_at);
+            }
+        }
+    }
+    for labels in system.values().filter(|l| l.len() >= 2) {
+        let mut ordered: Vec<(&String, &i64)> = labels.iter().collect();
+        ordered.sort_by_key(|(_, last)| **last);
+        for (label, _) in ordered {
+            add(GroupKey { kind: "system".into(), value: label.clone(), without: false });
+        }
     }
     for kind in ["version", "build", "driver"] {
         let mut values: BTreeMap<&str, i64> = BTreeMap::new();
@@ -322,6 +345,13 @@ fn stats(conn: &Connection, members: &[&Row]) -> GroupStats {
         }
     }
     g
+}
+
+/// Two explicit lists of a game's sessions (experiments pick their own).
+pub fn compare_sessions(conn: &Connection, game_id: i64, a: &[i64], b: &[i64]) -> Result<Comparison, String> {
+    let rows = rows(conn, game_id)?;
+    let pick = |ids: &[i64]| rows.iter().filter(|r| ids.contains(&r.id)).collect::<Vec<_>>();
+    Ok(Comparison { a: stats(conn, &pick(a)), b: stats(conn, &pick(b)) })
 }
 
 pub fn compare(conn: &Connection, game_id: i64, a: &GroupKey, b: &GroupKey) -> Result<Comparison, String> {

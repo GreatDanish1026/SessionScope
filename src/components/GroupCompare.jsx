@@ -89,6 +89,86 @@ function VerdictCell({ verdict }) {
   );
 }
 
+/** Two groups' figures side by side, with the change. */
+export function CompareTable({ result, before = "Before", after = "After" }) {
+  const rows = result
+    ? [
+        ["Sessions", result.a.sessions, result.b.sessions, null, ""],
+        ["Play time with frame data", result.a.gameplayMs, result.b.gameplayMs, "time", ""],
+        ["Average FPS", result.a.avgFps, result.b.avgFps, true, " fps"],
+        ...(result.a.renderedFps != null || result.b.renderedFps != null
+          ? [
+              ["Rendered by the game", result.a.renderedFps ?? result.a.avgFps, result.b.renderedFps ?? result.b.avgFps, true, " fps"],
+              // Held back for frame generation (0 without it): the least delay it adds.
+              ["Delay from frame generation", fgDelayMs(result.a.avgFps, result.a.renderedFps) ?? 0, fgDelayMs(result.b.avgFps, result.b.renderedFps) ?? 0, false, " ms", 1],
+            ]
+          : []),
+        ["1% low", result.a.low1pctFps, result.b.low1pctFps, true, " fps"],
+        ["0.1% low", result.a.low01pctFps, result.b.low01pctFps, true, " fps"],
+        ["99th percentile frame", result.a.p99FrameMs, result.b.p99FrameMs, false, " ms", 1],
+        ["Stutters per hour", result.a.stuttersPerHour, result.b.stuttersPerHour, false, ""],
+        ["GPU load", result.a.avgGpuPct, result.b.avgGpuPct, null, "%"],
+        ["CPU time per frame", result.a.avgCpuBusyMs, result.b.avgCpuBusyMs, false, " ms", 1],
+        ["GPU time per frame", result.a.avgGpuBusyMs, result.b.avgGpuBusyMs, false, " ms", 1],
+        ["Max VRAM", result.a.maxVramMb, result.b.maxVramMb, null, " MB"],
+        ...(result.a.avgPcLatencyMs != null && result.b.avgPcLatencyMs != null
+          ? [["PC latency", result.a.avgPcLatencyMs, result.b.avgPcLatencyMs, false, " ms", 1]]
+          : []),
+        ...(result.a.avgInputLatencyMs != null && result.b.avgInputLatencyMs != null
+          ? [["Keyboard/mouse to screen", result.a.avgInputLatencyMs, result.b.avgInputLatencyMs, false, " ms", 1]]
+          : []),
+      ]
+    : [];
+  return (
+    <div className="mt-4 grid grid-cols-[1fr_8rem_8rem_minmax(12rem,1.2fr)] gap-x-4 text-sm">
+      <span className="pb-2" />
+      <span className="flex items-center justify-end gap-1.5 pb-2 text-xs text-[var(--color-ink-2)]">
+        <span className="h-2 w-2 rounded-full bg-[var(--color-series-4)]" /> {before}
+      </span>
+      <span className="flex items-center justify-end gap-1.5 pb-2 text-xs text-[var(--color-ink-2)]">
+        <span className="h-2 w-2 rounded-full bg-[var(--metric-fps)]" /> {after}
+      </span>
+      <span className="pb-2 text-xs text-[var(--color-ink-3)]">Change</span>
+      {rows.map(([name, x, y, higher, unit, digits = 0]) => (
+        <div key={name} className="contents">
+          <span className="border-t border-[var(--color-hairline)] py-2 text-[var(--color-ink-2)]">{name}</span>
+          <span className="tabular border-t border-[var(--color-hairline)] py-2 text-right">
+            {higher === "time" ? formatDuration(x) : num(x, digits)}
+            {x == null || higher === "time" ? "" : unit}
+          </span>
+          <span className="tabular border-t border-[var(--color-hairline)] py-2 text-right font-medium">
+            {higher === "time" ? formatDuration(y) : num(y, digits)}
+            {y == null || higher === "time" ? "" : unit}
+          </span>
+          <span className="tabular border-t border-[var(--color-hairline)] py-2 text-xs">
+            {higher === true || higher === false ? (
+              <Delta a={y} b={x} higherBetter={higher} unit={unit} digits={digits} />
+            ) : higher === null && unit && x != null && y != null ? (
+              <span className="text-[var(--color-ink-3)]">
+                {y - x > 0 ? "+" : ""}
+                {num(y - x, digits)}
+                {unit === "%" ? " points" : unit}
+              </span>
+            ) : (
+              <span className="text-[var(--color-ink-3)]" />
+            )}
+          </span>
+        </div>
+      ))}
+      <div className="contents">
+        <span className="border-t border-[var(--color-hairline)] py-2 text-[var(--color-ink-2)]">Mostly limited by</span>
+        <span className="border-t border-[var(--color-hairline)] py-2 text-right text-xs">
+          <VerdictCell verdict={result.a.verdict} />
+        </span>
+        <span className="border-t border-[var(--color-hairline)] py-2 text-right text-xs">
+          <VerdictCell verdict={result.b.verdict} />
+        </span>
+        <span className="border-t border-[var(--color-hairline)] py-2" />
+      </div>
+    </div>
+  );
+}
+
 export default function GroupCompare({ gameId }) {
   const [options, setOptions] = useState(null);
   const [a, setA] = useState(null);
@@ -121,34 +201,6 @@ export default function GroupCompare({ gameId }) {
 
   if (!options) return null;
 
-  const rows = result
-    ? [
-        ["Sessions", result.a.sessions, result.b.sessions, null, ""],
-        ["Play time with frame data", result.a.gameplayMs, result.b.gameplayMs, "time", ""],
-        ["Average FPS", result.a.avgFps, result.b.avgFps, true, " fps"],
-        ...(result.a.renderedFps != null || result.b.renderedFps != null
-          ? [
-              ["Rendered by the game", result.a.renderedFps ?? result.a.avgFps, result.b.renderedFps ?? result.b.avgFps, true, " fps"],
-              // Held back for frame generation (0 without it): the least delay it adds.
-              ["Delay from frame generation", fgDelayMs(result.a.avgFps, result.a.renderedFps) ?? 0, fgDelayMs(result.b.avgFps, result.b.renderedFps) ?? 0, false, " ms", 1],
-            ]
-          : []),
-        ["1% low", result.a.low1pctFps, result.b.low1pctFps, true, " fps"],
-        ["0.1% low", result.a.low01pctFps, result.b.low01pctFps, true, " fps"],
-        ["99th percentile frame", result.a.p99FrameMs, result.b.p99FrameMs, false, " ms", 1],
-        ["Stutters per hour", result.a.stuttersPerHour, result.b.stuttersPerHour, false, ""],
-        ["GPU load", result.a.avgGpuPct, result.b.avgGpuPct, null, "%"],
-        ["CPU time per frame", result.a.avgCpuBusyMs, result.b.avgCpuBusyMs, false, " ms", 1],
-        ["GPU time per frame", result.a.avgGpuBusyMs, result.b.avgGpuBusyMs, false, " ms", 1],
-        ["Max VRAM", result.a.maxVramMb, result.b.maxVramMb, null, " MB"],
-        ...(result.a.avgPcLatencyMs != null && result.b.avgPcLatencyMs != null
-          ? [["PC latency", result.a.avgPcLatencyMs, result.b.avgPcLatencyMs, false, " ms", 1]]
-          : []),
-        ...(result.a.avgInputLatencyMs != null && result.b.avgInputLatencyMs != null
-          ? [["Keyboard/mouse to screen", result.a.avgInputLatencyMs, result.b.avgInputLatencyMs, false, " ms", 1]]
-          : []),
-      ]
-    : [];
   const same = a && b && keyId(a) === keyId(b);
 
   return (
@@ -177,54 +229,7 @@ export default function GroupCompare({ gameId }) {
           </div>
           {error && <div className="mt-3 text-sm text-[var(--color-critical)]">{error}</div>}
           {same && <div className="mt-3 text-xs text-[var(--color-ink-3)]">Both sides are the same group: pick another one.</div>}
-          {result && !same && (
-            <div className="mt-4 grid grid-cols-[1fr_8rem_8rem_minmax(12rem,1.2fr)] gap-x-4 text-sm">
-              <span className="pb-2" />
-              <span className="flex items-center justify-end gap-1.5 pb-2 text-xs text-[var(--color-ink-2)]">
-                <span className="h-2 w-2 rounded-full bg-[var(--color-series-4)]" /> Before
-              </span>
-              <span className="flex items-center justify-end gap-1.5 pb-2 text-xs text-[var(--color-ink-2)]">
-                <span className="h-2 w-2 rounded-full bg-[var(--metric-fps)]" /> After
-              </span>
-              <span className="pb-2 text-xs text-[var(--color-ink-3)]">Change</span>
-              {rows.map(([name, x, y, higher, unit, digits = 0]) => (
-                <div key={name} className="contents">
-                  <span className="border-t border-[var(--color-hairline)] py-2 text-[var(--color-ink-2)]">{name}</span>
-                  <span className="tabular border-t border-[var(--color-hairline)] py-2 text-right">
-                    {higher === "time" ? formatDuration(x) : num(x, digits)}
-                    {x == null || higher === "time" ? "" : unit}
-                  </span>
-                  <span className="tabular border-t border-[var(--color-hairline)] py-2 text-right font-medium">
-                    {higher === "time" ? formatDuration(y) : num(y, digits)}
-                    {y == null || higher === "time" ? "" : unit}
-                  </span>
-                  <span className="tabular border-t border-[var(--color-hairline)] py-2 text-xs">
-                    {higher === true || higher === false ? (
-                      <Delta a={y} b={x} higherBetter={higher} unit={unit} digits={digits} />
-                    ) : higher === null && unit && x != null && y != null ? (
-                      <span className="text-[var(--color-ink-3)]">
-                        {y - x > 0 ? "+" : ""}
-                        {num(y - x, digits)}
-                        {unit === "%" ? " points" : unit}
-                      </span>
-                    ) : (
-                      <span className="text-[var(--color-ink-3)]" />
-                    )}
-                  </span>
-                </div>
-              ))}
-              <div className="contents">
-                <span className="border-t border-[var(--color-hairline)] py-2 text-[var(--color-ink-2)]">Mostly limited by</span>
-                <span className="border-t border-[var(--color-hairline)] py-2 text-right text-xs">
-                  <VerdictCell verdict={result.a.verdict} />
-                </span>
-                <span className="border-t border-[var(--color-hairline)] py-2 text-right text-xs">
-                  <VerdictCell verdict={result.b.verdict} />
-                </span>
-                <span className="border-t border-[var(--color-hairline)] py-2" />
-              </div>
-            </div>
-          )}
+          {result && !same && <CompareTable result={result} />}
           {result && !same && (result.a.gameplayMs < 5 * 60_000 || result.b.gameplayMs < 5 * 60_000) && (
             <p className="mt-3 text-xs text-[var(--color-ink-3)]">
               One side has under 5 minutes of play: differences of a few percent can be chance.
