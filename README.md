@@ -1,6 +1,6 @@
 # SessionScope
 
-Automatic game performance tracking for Windows. SessionScope runs in the tray, notices when a game starts, logs the whole session (frame times, CPU, GPU, temperatures, memory) and shows summaries and trends per game.
+Automatic game performance tracking for Windows. SessionScope runs in the tray, notices when a game starts, logs the whole session (frame times, CPU, GPU, temperatures, memory, latency) and shows summaries and trends per game. It also checks the Windows and driver settings that affect games, sets a game's NVIDIA driver settings without the NVIDIA app, and tests a change against your own sessions.
 
 ![Home](docs/screenshots/home.png)
 
@@ -42,17 +42,30 @@ Uninstall from Windows Settings → Apps. The uninstaller asks whether to delete
 
 ![Games](docs/screenshots/games.png)
 
-- Games shows every installed or played game as a cover grid (or a list), sortable by recently played, most played or name, with the average FPS on each cover and a "Playing" badge for the running game.
-- Each game has a page: play time, sessions, average FPS and 1% low (weighted by session length), stutters per hour, an FPS-by-session trend, best and weakest session (sessions of a minute or more), play time per day for the last 30 days, and every session with its lows, stutters, GPU load, temperature and present mode.
+- Games shows every installed or played game as a cover grid (or a list), sortable by recently played, most played or name, with the average FPS on each cover and a "Playing" badge for the running game. Every cover has an Ignore button (with Undo) for launchers and tools that were picked up as games.
+- Each game has a page: play time, sessions, average FPS and 1% low (weighted by session length), stutters per hour, best and weakest session (sessions of a minute or more), play time per day for the last 30 days, and every session with its lows, stutters, GPU load, temperature and present mode.
+- Trends on the game page show FPS, stutters per hour or latency over time, per session or per day, with a dashed line wherever the game version, the GPU driver or the game's setup (DLSS version, mods) changed. Click a point to open that session.
 - Cover art comes from Steam's own local cache first (no download). For the rest, SessionScope asks Steam's public store once per game: by app id for Steam games, by name for games from other stores (only an exact title or an edition of it is accepted). Images are kept in the data folder. Settings → Library turns downloads off.
 
 ![Game page](docs/screenshots/game.png)
 
-## PC checks and experiments
+## PC checks, driver settings and experiments
+
+![PC checks](docs/screenshots/pc-checks.png)
 
 - **PC checks** (sidebar) reads Windows, BIOS and driver settings that affect games: Memory Integrity, SMT, hardware-accelerated GPU scheduling, Game Mode, Game Bar background recording, optimizations for windowed games, power plan, Resizable BAR, the NVIDIA shader cache, memory speed and the drives your recent games are on. It explains each one and opens the right Windows page; it changes nothing itself except the NVIDIA shader cache size, on request.
-- **NVIDIA driver settings** on a game's page are the NVIDIA app's per-game settings (max frame rate, V-Sync, low latency mode, refresh rate, power mode, DLSS overrides including dynamic Multi Frame Generation, Resizable BAR), read and written through NVAPI's driver profiles, so they work without the NVIDIA app installed. Profiles NVIDIA made for a game need administrator rights: SessionScope then asks Windows and writes only that setting with a short-lived copy of itself (`--nvdrs-set`, which accepts nothing but these settings).
-- **Experiments** on a game's page change one thing (Memory Integrity, SMT, a driver frame cap or Resizable BAR) for a few sessions and compare them with the sessions without it. Each session records that state, so the verdict uses only matching sessions; it needs 20 minutes of play per side and calls a result only when it is larger than the session-to-session spread.
+- **NVIDIA driver settings** on a game's page are the NVIDIA app's per-game settings, read and written through NVAPI's driver profiles, so they work without the NVIDIA app installed:
+  - Frame rate and latency: max frame rate, V-Sync, low latency mode, preferred refresh rate, power management mode.
+  - DLSS overrides: Super Resolution model (Latest, M, L, K, J) and mode (DLAA to Ultra Performance), Ray Reconstruction model (Latest, F, D), Multi Frame Generation fixed 2x to 6x or dynamic up to 3x to 6x, and the dynamic target frame rate.
+  - Resizable BAR.
+
+  Each setting shows what applies when it is left at Default (the global value or NVIDIA's own for the game) and is saved the same way the NVIDIA app saves it, so both apps show the same values. Profiles NVIDIA made for a game need administrator rights: SessionScope then asks Windows and writes only that setting with a short-lived copy of itself (`--nvdrs-set`, which accepts nothing but these settings). Smooth Motion is not offered: the driver doesn't let programs other than the NVIDIA app set it.
+
+![NVIDIA driver settings](docs/screenshots/driver-settings.png)
+
+- **Experiments** on a game's page change one thing (Memory Integrity, SMT, a driver frame cap or Resizable BAR) for a few sessions and compare them with the sessions without it. Each session records that state, so the verdict uses only matching sessions; it needs 20 minutes of play per side and calls a result only when it is larger than the session-to-session spread. Frame caps are judged on smoothness (1% low against the average). Driver changes are kept or undone with one click.
+
+![Experiments and before and after](docs/screenshots/experiments.png)
 
 ## Session analysis
 
@@ -60,10 +73,13 @@ Uninstall from Windows Settings → Apps. The uninstaller asks whether to delete
 
 - Sessions lists every session, searchable by game or tag. Open one (also from Home or a game page) for its full analysis.
 - A verdict says what held the frame rate back, second by second: the GPU, the CPU, a frame cap / V-Sync, or a mix.
-- One timeline: FPS, frame time with every stutter marked, GPU and CPU load, GPU and CPU temperature and memory. Hover any chart and all of them show the same second; drag to zoom, double-click to reset.
+- One timeline: what limited each second, FPS, frame time with every stutter marked, GPU and CPU load, GPU and CPU temperature and memory. Hover any chart and all of them show the same second; drag to zoom, double-click to reset. A game that closes and comes back within the session (directly or through its launcher) is marked on it.
+- **Frame generation:** PresentMon counts DLSS-generated frames as ordinary ones; SessionScope tells them apart, so a session shows what reached the screen next to what the game rendered, the share of generated frames and the delay frame generation adds.
+- **Latency:** in games that fully support NVIDIA Reflex or Intel XeLL latency reporting, sessions record PC latency, from input to the frame on screen.
+- **VRAM nearly full:** a session that spent 30 seconds or more with the graphics card's memory 95% full says so, with how many of its stutters came in that time.
 - The frame-time distribution and the worst stutters with their time in the session.
 - Compare with another session of the same game, and add notes and tags (e.g. "DLSS Quality", "new driver").
-- Before and after on the game page: sessions with a tag against those without, or one game version, Steam build or driver against another, with the group's own lows, stutters per hour and limit.
+- Before and after on the game page: sessions with a tag against those without, one game version, Steam build or driver against another, frame generation on against off, or the PC state recorded with each session (Memory Integrity, SMT, the driver frame cap and Resizable BAR), with the group's own lows, stutters per hour and limit.
 - Each session records the game's version (and Steam build) next to the GPU driver version, so a change can be traced to a game or driver update.
 - Worst hitches: stutters within 3 s of each other form one hitch; the session page lists the ten with the most stutters, with their times, slowest frame and whether the game was reading data around them (asset streaming) or not (shader compiling, the game's own work). The timeline has a chart of the data the game read per second (from Windows' per-process I/O counters: disk or file cache).
 - Each session also lists the upscalers, frame generation and mods the game loaded (DLSS / Frame Generation / Ray Reconstruction, FSR, XeSS, ReShade and its add-ons, RenoDX, REFramework, UE4SS, OptiScaler, Special K, ASI mods) with their versions, read from the DLLs in the game's process. Before and after can split sessions by them. Games whose process Windows won't let SessionScope read (some anti-cheat) record nothing.
@@ -73,7 +89,7 @@ Uninstall from Windows Settings → Apps. The uninstaller asks whether to delete
 
 ![Timeline](docs/screenshots/timeline.png)
 
-![Frame-time distribution and worst stutters](docs/screenshots/distribution.png)
+![Worst hitches and frame-time distribution](docs/screenshots/distribution.png)
 
 ## CPU temperature
 
