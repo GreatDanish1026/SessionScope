@@ -14,7 +14,7 @@
 // It also reads the overlay's settings and figures from SessionScope
 // (/dev/shm/sessionscope-overlay-<pid>, overlay-hook/src/shared.h), logs
 // them with the summary, and while the overlay is shown draws it into each
-// presented image (render.cpp; for now a plain rectangle). Otherwise the
+// presented image (render.cpp, with the Windows overlay's draw.cpp and ImGui). Otherwise the
 // layer passes every call straight on; the one change it makes is asking for
 // swapchain images that can be drawn into.
 
@@ -42,6 +42,7 @@
 #include "log.h"
 #include "render.h"
 #include "shm.h"
+#include "../../overlay-hook/src/draw.h"
 #include "../../overlay-hook/src/shared.h"
 
 #define SS_EXPORT extern "C" __attribute__((visibility("default")))
@@ -292,12 +293,19 @@ ss::Panel overlay_panel() {
     // switches it on and off every second.
     static const std::string test = env("SESSIONSCOPE_OVERLAY_TEST");
     if (test == "1" || test == "blink") {
+        static shared::Block sample;
+        static bool made = false;
+        if (!made) {
+            SampleBlock(sample);
+            made = true;
+        }
         p.visible = test == "1" || (now_ns() / 1000000000ull) % 2 == 0;
+        p.data = &sample;
         return p;
     }
     if (!o.block || !o.have_copy) return p;
     p.visible = (o.copy.flags & shared::Visible) && wall_ms() - int64_t(o.copy.updated_ms) < 3000;
-    p.corner = o.copy.corner;
+    p.data = &o.copy;
     return p;
 }
 
@@ -354,6 +362,7 @@ void overlay_summary() {
 // ---------------------------------------------------------------- dispatch
 
 struct InstanceData {
+    VkInstance handle = VK_NULL_HANDLE;
     PFN_vkGetInstanceProcAddr gipa = nullptr;
     PFN_vkDestroyInstance destroy = nullptr;
     PFN_vkGetPhysicalDeviceProperties properties = nullptr;
@@ -440,6 +449,7 @@ void on_present(uint32_t swapchain_id) {
     if (t - s.window_start >= 10000000000ull) {
         summarize(t);
         overlay_summary();
+        log_line("overlay: %s", ss::renderer_take_stats().c_str());
     }
 }
 
@@ -458,6 +468,7 @@ VKAPI_ATTR VkResult VKAPI_CALL ss_CreateInstance(const VkInstanceCreateInfo* inf
     if (r != VK_SUCCESS) return r;
 
     InstanceData d;
+    d.handle = *out;
     d.gipa = gipa;
     d.destroy = reinterpret_cast<PFN_vkDestroyInstance>(gipa(*out, "vkDestroyInstance"));
     d.properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(gipa(*out, "vkGetPhysicalDeviceProperties"));
@@ -532,7 +543,9 @@ VKAPI_ATTR VkResult VKAPI_CALL ss_CreateDevice(VkPhysicalDevice gpu, const VkDev
                 qf(gpu, &n, nullptr);
                 std::vector<VkQueueFamilyProperties> families(n);
                 qf(gpu, &n, families.data());
-                d.renderer = ss::renderer_create(*out, gdpa, set_data, std::move(families));
+                ss::DeviceInfo di{it->second.handle, it->second.gipa, it->second.api_version, gpu, *out, gdpa,
+                                  set_data, std::move(families)};
+                d.renderer = ss::renderer_create(di);
             }
         }
         g_devices[key(*out)] = d;

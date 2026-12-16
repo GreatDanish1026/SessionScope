@@ -1,11 +1,16 @@
 // The in-game overlay's look, drawn with Dear ImGui's draw lists. A port of
 // src/overlay/OverlayPanel.jsx: same layouts (one-line bar, card), sizes in the page's CSS pixels
 // times the display scale, outlined text, metric colours, frame-time graph. Keep the two in step.
+// Shared by the Windows DLL (Direct3D) and the Linux Vulkan layer.
 #include "draw.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -46,19 +51,16 @@ struct Style {
 };
 
 // ImGui sizes a font by its line height (ascent - descent); CSS font-size is the em square, ~25%
-// smaller for Segoe UI. Each font's line height in ems, from its 'head' and 'hhea' tables (as
-// stb_truetype reads them), turns the page's CSS sizes into ImGui sizes.
+// smaller for Segoe UI (~21% for Inter). Each font's line height in ems, from its 'head' and
+// 'hhea' tables (as stb_truetype reads them), turns the page's CSS sizes into ImGui sizes.
 struct EmScale { ImFont* font; float scale; };
 EmScale g_em[3] = {};
 
-float LineHeightInEms(const wchar_t* path) {
-    FILE* f = _wfopen(path, L"rb");
-    if (!f) return 1.0f;
-    std::vector<unsigned char> b(1 << 16);  // the table directory and both tables' fields are near the start
-    b.resize(fread(b.data(), 1, b.size(), f));
-    fclose(f);
-    auto u16 = [&](size_t o) { return o + 2 <= b.size() ? unsigned(b[o] << 8 | b[o + 1]) : 0u; };
-    auto u32 = [&](size_t o) { return o + 4 <= b.size() ? (u16(o) << 16 | u16(o + 2)) : 0u; };
+// `b`: the font file, or at least its start (the table directory and both tables' fields are there).
+float LineHeightInEms(const unsigned char* b, size_t size) {
+    if (!b) return 1.0f;
+    auto u16 = [&](size_t o) { return o + 2 <= size ? unsigned(b[o] << 8 | b[o + 1]) : 0u; };
+    auto u32 = [&](size_t o) { return o + 4 <= size ? (u16(o) << 16 | u16(o + 2)) : 0u; };
     unsigned upem = 0;
     int ascent = 0, descent = 0;
     const unsigned tables = u16(4);
@@ -519,25 +521,52 @@ Row HardwareRow(ImU32 color, const char* label, float pct, const std::vector<Ite
 
 }  // namespace
 
-void DrawSetup() {
+#ifdef _WIN32
+// The start of a font file (enough for LineHeightInEms).
+static std::vector<unsigned char> FileHead(const wchar_t* path) {
+    std::vector<unsigned char> b;
+    FILE* f = _wfopen(path, L"rb");
+    if (!f) return b;
+    b.resize(1 << 16);
+    b.resize(fread(b.data(), 1, b.size(), f));
+    fclose(f);
+    return b;
+}
+#endif
+
+void DrawSetup(const FontData* fonts) {
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.LogFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NoMouse | ImGuiConfigFlags_NoMouseCursorChange | ImGuiConfigFlags_NoKeyboard;
     ImFontConfig cfg;
     cfg.OversampleH = 2;
-    g_regular = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 0.0f, &cfg);
-    g_semibold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 0.0f, &cfg);
-    g_bold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 0.0f, &cfg);
+    ImFont** slots[3] = {&g_regular, &g_semibold, &g_bold};
+    float ems[3] = {1.0f, 1.0f, 1.0f};
+    if (fonts) {
+        cfg.FontDataOwnedByAtlas = false;  // the caller's memory, kept for the process
+        for (int i = 0; i < 3; ++i) {
+            *slots[i] = fonts[i].data ? io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(fonts[i].data), int(fonts[i].size), 0.0f, &cfg) : nullptr;
+            ems[i] = LineHeightInEms(fonts[i].data, fonts[i].size);
+        }
+    } else {
+#ifdef _WIN32
+        const wchar_t* paths[3] = {L"C:\\Windows\\Fonts\\segoeui.ttf", L"C:\\Windows\\Fonts\\seguisb.ttf", L"C:\\Windows\\Fonts\\segoeuib.ttf"};
+        const char* narrow[3] = {"C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\seguisb.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf"};
+        for (int i = 0; i < 3; ++i) {
+            *slots[i] = io.Fonts->AddFontFromFileTTF(narrow[i], 0.0f, &cfg);
+            const std::vector<unsigned char> head = FileHead(paths[i]);
+            ems[i] = head.empty() ? 1.0f : LineHeightInEms(head.data(), head.size());
+        }
+#endif
+    }
     if (!g_regular) g_regular = io.Fonts->AddFontDefault();
     if (!g_semibold) g_semibold = g_regular;
     if (!g_bold) g_bold = g_semibold;
-    g_em[0] = {g_regular, LineHeightInEms(L"C:\\Windows\\Fonts\\segoeui.ttf")};
-    g_em[1] = {g_semibold, LineHeightInEms(L"C:\\Windows\\Fonts\\seguisb.ttf")};
-    g_em[2] = {g_bold, LineHeightInEms(L"C:\\Windows\\Fonts\\segoeuib.ttf")};
+    for (int i = 0; i < 3; ++i) g_em[i] = {*slots[i], ems[i]};
 }
 
-void DrawFrame(float width, float height, DXGI_FORMAT, const Block& d) {
+void DrawFrame(float width, float height, const Block& d) {
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(width, height);
     io.DeltaTime = 1.0f / 60.0f;
@@ -722,5 +751,5 @@ void SampleBlock(Block& out) {
     out.frame_count = kFrames;
     for (int i = 0; i < kFrames; ++i)
         out.frames[i] = i == 132 ? 31.0f : i == 64 ? 22.0f : 8.33f + std::sin(i / 7.0f) * 0.35f + float((i * 37) % 11) * 0.04f;
-    strcpy_s(out.name, "Resonance: A Plague Tale Legacy");
+    snprintf(out.name, sizeof(out.name), "%s", "Resonance: A Plague Tale Legacy");
 }

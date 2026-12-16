@@ -619,7 +619,7 @@ void OnPresent(IDXGISwapChain* chain) {
     if (g.api == Api::D3D11) ImGui_ImplDX11_NewFrame(); else ImGui_ImplDX12_NewFrame();
     DXGI_SWAP_CHAIN_DESC desc{};
     chain->GetDesc(&desc);
-    DrawFrame(float(desc.BufferDesc.Width), float(desc.BufferDesc.Height), g.format, data);
+    DrawFrame(float(desc.BufferDesc.Width), float(desc.BufferDesc.Height), data);
     if (g.api == Api::D3D11) Render11(chain); else Render12(chain);
 }
 

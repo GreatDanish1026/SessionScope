@@ -1,24 +1,39 @@
-// Drawing into the game's swapchain images (see render.h).
+// Drawing the overlay into the game's swapchain images (see render.h).
 //
 // Every call goes to the next layer's functions (from the device's
 // vkGetDeviceProcAddr), never back through the loader, and command buffers
-// the layer makes get the loader's dispatch data (vkSetDeviceLoaderData).
-// Part 2 of the overlay: a plain rectangle, cleared with vkCmdClearAttachments
-// (no shaders yet), to prove the queue, image and semaphore handling.
+// the layer or ImGui make get the loader's dispatch data
+// (vkSetDeviceLoaderData), so layers below this one can find their state.
 
 #include "render.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 
+#include "../../overlay-hook/src/draw.h"
+#include "imgui.h"
+#include "imgui_impl_vulkan.h"
 #include "log.h"
+
+// Inter (SIL Open Font License 1.1, third_party/inter/LICENSE.txt), built in
+// by fonts.cpp: games in Steam's container may not see the system's fonts.
+extern "C" const unsigned char ss_inter_regular[], ss_inter_regular_end[];
+extern "C" const unsigned char ss_inter_semibold[], ss_inter_semibold_end[];
+extern "C" const unsigned char ss_inter_bold[], ss_inter_bold_end[];
 
 namespace ss {
 namespace {
+
+// Command buffers and fences in a ring: a slot is reused once its fence says
+// the GPU is done with it, and ImGui's vertex buffers (as many as slots,
+// rotated at most once a draw) are then free as well.
+constexpr uint32_t kSlots = 4;
 
 struct Fn {
 #define FN(name) PFN_vk##name name = nullptr;
@@ -37,7 +52,6 @@ struct Fn {
     FN(EndCommandBuffer)
     FN(CmdBeginRenderPass)
     FN(CmdEndRenderPass)
-    FN(CmdClearAttachments)
     FN(CreateFence)
     FN(DestroyFence)
     FN(WaitForFences)
@@ -52,9 +66,6 @@ struct Image {
     VkImage image = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
     VkFramebuffer framebuffer = VK_NULL_HANDLE;
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-    uint32_t cmd_family = UINT32_MAX;  // the pool `cmd` came from
-    VkFence fence = VK_NULL_HANDLE;    // signalled when the layer's work on this image is done
     VkSemaphore done = VK_NULL_HANDLE;  // waited on by the present
 };
 
@@ -62,27 +73,97 @@ struct Swapchain {
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkColorSpaceKHR color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     VkExtent2D extent{};
-    VkRenderPass pass = VK_NULL_HANDLE;
     std::vector<Image> images;
     bool usable = false;
+};
+
+struct Slot {
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;  // signalled when the slot's last submit is done
 };
 
 }  // namespace
 
 struct Renderer {
-    VkDevice device;
+    DeviceInfo info;
     Fn f;
-    PFN_vkSetDeviceLoaderData set_data;
-    std::vector<VkQueueFamilyProperties> families;
     std::unordered_map<VkQueue, uint32_t> queues;
     std::unordered_map<uint32_t, VkCommandPool> pools;
+    std::unordered_map<int, VkRenderPass> passes;  // by image format
     std::unordered_map<VkSwapchainKHR, Swapchain> swapchains;
+    // ImGui, while this device draws.
+    bool imgui = false;
+    bool imgui_failed = false;
+    VkQueue imgui_queue = VK_NULL_HANDLE;  // ImGui uploads textures on it: the presenting queue
+    uint32_t imgui_family = 0;
+    VkFormat pipeline_format = VK_FORMAT_UNDEFINED;
+    Slot slots[kSlots];
+    uint32_t next_slot = 0;
     std::unordered_set<std::string> logged;  // problems logged once
 
     bool once(const std::string& what) { return logged.insert(what).second; }
 };
 
 namespace {
+
+Renderer* g_owner = nullptr;  // the device ImGui draws on
+
+// Measurements for the 10 s summary (renderer_take_stats).
+struct Stats {
+    uint32_t draws = 0;
+    double cpu_ms = 0, cpu_max_ms = 0;  // renderer_draw on the present thread
+    uint32_t uploads = 0;               // ImGui texture uploads (each waits for the queue to go idle)
+    double upload_ms = 0;
+    std::unordered_map<uint64_t, uint32_t> presents;  // by queue
+} g_stats;
+
+double ms_since(const timespec& t0) {
+    timespec t1;
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    return double(t1.tv_sec - t0.tv_sec) * 1e3 + double(t1.tv_nsec - t0.tv_nsec) / 1e6;
+}
+
+PFN_vkQueueWaitIdle g_next_wait_idle = nullptr;
+
+VKAPI_ATTR VkResult VKAPI_CALL imgui_queue_wait_idle(VkQueue queue) {
+    timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    VkResult r = g_next_wait_idle(queue);
+    g_stats.uploads++;
+    g_stats.upload_ms += ms_since(t0);
+    return r;
+}
+
+// ImGui allocates a command buffer for texture uploads: it gets the loader's dispatch data too.
+PFN_vkAllocateCommandBuffers g_next_alloc = nullptr;
+PFN_vkSetDeviceLoaderData g_set_data = nullptr;
+
+VKAPI_ATTR VkResult VKAPI_CALL imgui_allocate_command_buffers(VkDevice device, const VkCommandBufferAllocateInfo* ai,
+                                                              VkCommandBuffer* out) {
+    VkResult r = g_next_alloc(device, ai, out);
+    if (r == VK_SUCCESS)
+        for (uint32_t i = 0; i < ai->commandBufferCount; ++i) g_set_data(device, out[i]);
+    return r;
+}
+
+PFN_vkVoidFunction imgui_load(const char* name, void* user) {
+    auto* r = static_cast<Renderer*>(user);
+    if (strcmp(name, "vkAllocateCommandBuffers") == 0)
+        return reinterpret_cast<PFN_vkVoidFunction>(imgui_allocate_command_buffers);
+    if (strcmp(name, "vkQueueWaitIdle") == 0) {
+        g_next_wait_idle = reinterpret_cast<PFN_vkQueueWaitIdle>(r->info.gdpa(r->info.device, name));
+        return g_next_wait_idle ? reinterpret_cast<PFN_vkVoidFunction>(imgui_queue_wait_idle) : nullptr;
+    }
+    PFN_vkVoidFunction f = r->info.gdpa(r->info.device, name);
+    if (!f) f = r->info.gipa(r->info.instance, name);
+    if (!f) log_line("overlay: ImGui needs %s, which is not there", name);
+    return f;
+}
+
+void imgui_check(VkResult r) {
+    static int logged = 0;
+    if (r < 0 && logged++ < 5) log_line("overlay: ImGui's Vulkan call failed (%d)", int(r));
+}
 
 bool is_srgb(VkFormat f) {
     switch (f) {
@@ -95,30 +176,30 @@ bool is_srgb(VkFormat f) {
     }
 }
 
-float srgb_to_linear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
-
-void release_image(Renderer* r, Image& im) {
-    const Fn& f = r->f;
-    if (im.fence) {
-        f.WaitForFences(r->device, 1, &im.fence, VK_TRUE, UINT64_MAX);
-        f.DestroyFence(r->device, im.fence, nullptr);
+// ImGui's colours are sRGB values, as on the page. An sRGB image would encode
+// them a second time: the vertex colours go in as linear values instead.
+void linearize(ImDrawData* dd) {
+    static uint8_t lut[256];
+    static bool made = false;
+    if (!made) {
+        for (int i = 0; i < 256; ++i) {
+            float c = float(i) / 255.0f;
+            c = c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+            lut[i] = uint8_t(std::lround(c * 255.0f));
+        }
+        made = true;
     }
-    if (im.cmd) f.FreeCommandBuffers(r->device, r->pools[im.cmd_family], 1, &im.cmd);
-    if (im.done) f.DestroySemaphore(r->device, im.done, nullptr);
-    if (im.framebuffer) f.DestroyFramebuffer(r->device, im.framebuffer, nullptr);
-    if (im.view) f.DestroyImageView(r->device, im.view, nullptr);
-    im = Image{};
+    for (ImDrawList* list : dd->CmdLists)
+        for (ImDrawVert& v : list->VtxBuffer) {
+            ImU32 c = v.col;
+            v.col = (c & 0xff000000u) | ImU32(lut[(c >> 16) & 0xff]) << 16 | ImU32(lut[(c >> 8) & 0xff]) << 8 |
+                    lut[c & 0xff];
+        }
 }
 
-void release_swapchain(Renderer* r, Swapchain& sc) {
-    for (Image& im : sc.images) release_image(r, im);
-    sc.images.clear();
-    if (sc.pass) r->f.DestroyRenderPass(r->device, sc.pass, nullptr);
-    sc.pass = VK_NULL_HANDLE;
-    sc.usable = false;
-}
-
-VkRenderPass make_pass(Renderer* r, VkFormat format) {
+VkRenderPass pass_for(Renderer* r, VkFormat format) {
+    auto it = r->passes.find(int(format));
+    if (it != r->passes.end()) return it->second;
     VkAttachmentDescription att{};
     att.format = format;
     att.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -156,43 +237,9 @@ VkRenderPass make_pass(Renderer* r, VkFormat format) {
     ci.dependencyCount = 2;
     ci.pDependencies = deps;
     VkRenderPass pass = VK_NULL_HANDLE;
-    if (r->f.CreateRenderPass(r->device, &ci, nullptr, &pass) != VK_SUCCESS) return VK_NULL_HANDLE;
+    if (r->f.CreateRenderPass(r->info.device, &ci, nullptr, &pass) != VK_SUCCESS) return VK_NULL_HANDLE;
+    r->passes[int(format)] = pass;
     return pass;
-}
-
-bool setup_swapchain(Renderer* r, VkSwapchainKHR handle, Swapchain& sc) {
-    const Fn& f = r->f;
-    uint32_t count = 0;
-    if (f.GetSwapchainImagesKHR(r->device, handle, &count, nullptr) != VK_SUCCESS || count == 0) return false;
-    std::vector<VkImage> images(count);
-    if (f.GetSwapchainImagesKHR(r->device, handle, &count, images.data()) != VK_SUCCESS) return false;
-    sc.pass = make_pass(r, sc.format);
-    if (!sc.pass) return false;
-    sc.images.resize(count);
-    for (uint32_t i = 0; i < count; ++i) {
-        Image& im = sc.images[i];
-        im.image = images[i];
-        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-        vi.image = im.image;
-        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        vi.format = sc.format;
-        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        if (f.CreateImageView(r->device, &vi, nullptr, &im.view) != VK_SUCCESS) return false;
-        VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-        fi.renderPass = sc.pass;
-        fi.attachmentCount = 1;
-        fi.pAttachments = &im.view;
-        fi.width = sc.extent.width;
-        fi.height = sc.extent.height;
-        fi.layers = 1;
-        if (f.CreateFramebuffer(r->device, &fi, nullptr, &im.framebuffer) != VK_SUCCESS) return false;
-        VkFenceCreateInfo fe{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        fe.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-        if (f.CreateFence(r->device, &fe, nullptr, &im.fence) != VK_SUCCESS) return false;
-        VkSemaphoreCreateInfo se{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        if (f.CreateSemaphore(r->device, &se, nullptr, &im.done) != VK_SUCCESS) return false;
-    }
-    return true;
 }
 
 VkCommandPool pool_for(Renderer* r, uint32_t family) {
@@ -202,58 +249,145 @@ VkCommandPool pool_for(Renderer* r, uint32_t family) {
     ci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     ci.queueFamilyIndex = family;
     VkCommandPool pool = VK_NULL_HANDLE;
-    if (r->f.CreateCommandPool(r->device, &ci, nullptr, &pool) != VK_SUCCESS) return VK_NULL_HANDLE;
+    if (r->f.CreateCommandPool(r->info.device, &ci, nullptr, &pool) != VK_SUCCESS) return VK_NULL_HANDLE;
     r->pools[family] = pool;
     return pool;
 }
 
-// The command buffer for an image, from the presenting queue's family.
-bool cmd_for(Renderer* r, Image& im, uint32_t family) {
-    if (im.cmd && im.cmd_family == family) return true;
-    if (im.cmd) r->f.FreeCommandBuffers(r->device, r->pools[im.cmd_family], 1, &im.cmd);
-    im.cmd = VK_NULL_HANDLE;
-    VkCommandPool pool = pool_for(r, family);
-    if (!pool) return false;
-    VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    ai.commandPool = pool;
-    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    ai.commandBufferCount = 1;
-    if (r->f.AllocateCommandBuffers(r->device, &ai, &im.cmd) != VK_SUCCESS) return false;
-    // A dispatchable object the layer made: the loader's dispatch table goes in first.
-    if (r->set_data(r->device, im.cmd) != VK_SUCCESS) {
-        r->f.FreeCommandBuffers(r->device, pool, 1, &im.cmd);
-        im.cmd = VK_NULL_HANDLE;
-        return false;
+// Every slot's last submit is done (before freeing what it used).
+void wait_slots(Renderer* r) {
+    for (Slot& s : r->slots)
+        if (s.fence) r->f.WaitForFences(r->info.device, 1, &s.fence, VK_TRUE, UINT64_MAX);
+}
+
+void release_swapchain(Renderer* r, Swapchain& sc) {
+    wait_slots(r);
+    const Fn& f = r->f;
+    for (Image& im : sc.images) {
+        if (im.done) f.DestroySemaphore(r->info.device, im.done, nullptr);
+        if (im.framebuffer) f.DestroyFramebuffer(r->info.device, im.framebuffer, nullptr);
+        if (im.view) f.DestroyImageView(r->info.device, im.view, nullptr);
     }
-    im.cmd_family = family;
+    sc.images.clear();
+    sc.usable = false;
+}
+
+bool setup_swapchain(Renderer* r, VkSwapchainKHR handle, Swapchain& sc) {
+    const Fn& f = r->f;
+    VkDevice dev = r->info.device;
+    uint32_t count = 0;
+    if (f.GetSwapchainImagesKHR(dev, handle, &count, nullptr) != VK_SUCCESS || count == 0) return false;
+    std::vector<VkImage> images(count);
+    if (f.GetSwapchainImagesKHR(dev, handle, &count, images.data()) != VK_SUCCESS) return false;
+    VkRenderPass pass = pass_for(r, sc.format);
+    if (!pass) return false;
+    sc.images.resize(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        Image& im = sc.images[i];
+        im.image = images[i];
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = im.image;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = sc.format;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (f.CreateImageView(dev, &vi, nullptr, &im.view) != VK_SUCCESS) return false;
+        VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        fi.renderPass = pass;
+        fi.attachmentCount = 1;
+        fi.pAttachments = &im.view;
+        fi.width = sc.extent.width;
+        fi.height = sc.extent.height;
+        fi.layers = 1;
+        if (f.CreateFramebuffer(dev, &fi, nullptr, &im.framebuffer) != VK_SUCCESS) return false;
+        VkSemaphoreCreateInfo se{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        if (f.CreateSemaphore(dev, &se, nullptr, &im.done) != VK_SUCCESS) return false;
+    }
     return true;
 }
 
-// The rectangle: a corner of the screen, sized for the image's height.
-VkRect2D panel_rect(const Swapchain& sc, const Panel& p) {
-    float scale = float(sc.extent.height) / 1080.0f;
-    uint32_t w = uint32_t(260.0f * scale), h = uint32_t(72.0f * scale), m = uint32_t(16.0f * scale);
-    w = std::min(w, sc.extent.width);
-    h = std::min(h, sc.extent.height);
-    int32_t x = int32_t(m), y = int32_t(m);
-    int col = p.corner % 3, row = p.corner / 3;
-    if (col == 1) x = int32_t(sc.extent.width - w) / 2;
-    if (col == 2) x = int32_t(sc.extent.width - w - std::min(m, sc.extent.width - w));
-    if (row == 1) y = int32_t(sc.extent.height - h - std::min(m, sc.extent.height - h));
-    return VkRect2D{{std::max(x, 0), std::max(y, 0)}, {w, h}};
+// Undoes imgui_start, also one that failed partway.
+void imgui_stop(Renderer* r) {
+    wait_slots(r);
+    if (r->imgui) {
+        if (g_owner == r) ImGui_ImplVulkan_Shutdown();  // the backend was set up
+        ImGui::DestroyContext();
+        r->imgui = false;
+    }
+    for (Slot& s : r->slots) {
+        if (s.cmd) r->f.FreeCommandBuffers(r->info.device, r->pools[r->imgui_family], 1, &s.cmd);
+        if (s.fence) r->f.DestroyFence(r->info.device, s.fence, nullptr);
+        s = Slot{};
+    }
+    r->next_slot = 0;
+    if (g_owner == r) g_owner = nullptr;
+}
+
+// ImGui with the overlay's fonts and style, drawing on this queue into images of this format.
+bool imgui_start(Renderer* r, VkQueue queue, uint32_t family, VkFormat format) {
+    const Fn& f = r->f;
+    VkDevice dev = r->info.device;
+    VkRenderPass pass = pass_for(r, format);
+    VkCommandPool pool = pool_for(r, family);
+    if (!pass || !pool) return false;
+    r->imgui_family = family;  // imgui_stop frees the slots from this family's pool
+    for (Slot& s : r->slots) {
+        VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        ai.commandPool = pool;
+        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        ai.commandBufferCount = 1;
+        if (f.AllocateCommandBuffers(dev, &ai, &s.cmd) != VK_SUCCESS) return false;
+        // A dispatchable object the layer made: the loader's dispatch table goes in first.
+        if (r->info.set_data(dev, s.cmd) != VK_SUCCESS) return false;
+        VkFenceCreateInfo fe{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        fe.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+        if (f.CreateFence(dev, &fe, nullptr, &s.fence) != VK_SUCCESS) return false;
+    }
+
+    g_next_alloc = f.AllocateCommandBuffers;
+    g_set_data = r->info.set_data;
+    uint32_t api = r->info.api_version ? r->info.api_version : VK_API_VERSION_1_0;
+    if (!ImGui_ImplVulkan_LoadFunctions(api, imgui_load, r)) return false;
+    ImGui::CreateContext();
+    r->imgui = true;  // from here imgui_stop undoes it
+    const FontData fonts[3] = {
+        {ss_inter_regular, size_t(ss_inter_regular_end - ss_inter_regular)},
+        {ss_inter_semibold, size_t(ss_inter_semibold_end - ss_inter_semibold)},
+        {ss_inter_bold, size_t(ss_inter_bold_end - ss_inter_bold)},
+    };
+    DrawSetup(fonts);
+
+    ImGui_ImplVulkan_InitInfo ii{};
+    ii.ApiVersion = api;
+    ii.Instance = r->info.instance;
+    ii.PhysicalDevice = r->info.gpu;
+    ii.Device = dev;
+    ii.QueueFamily = family;
+    ii.Queue = queue;
+    ii.DescriptorPoolSize = 4 * IMGUI_IMPL_VULKAN_MINIMUM_IMAGE_SAMPLER_POOL_SIZE;
+    ii.MinImageCount = 2;
+    ii.ImageCount = kSlots;
+    ii.PipelineInfoMain.RenderPass = pass;
+    ii.PipelineInfoMain.Subpass = 0;
+    ii.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    ii.CheckVkResultFn = imgui_check;
+    if (!ImGui_ImplVulkan_Init(&ii)) return false;
+    r->imgui_queue = queue;
+    r->pipeline_format = format;
+    g_owner = r;
+    return true;
 }
 
 }  // namespace
 
-Renderer* renderer_create(VkDevice device, PFN_vkGetDeviceProcAddr gdpa, PFN_vkSetDeviceLoaderData set_data,
-                          std::vector<VkQueueFamilyProperties> families) {
-    auto* r = new Renderer{device, {}, set_data, std::move(families), {}, {}, {}, {}};
-    bool ok = set_data != nullptr;
-#define FN(name)                                                                     \
-    r->f.name = reinterpret_cast<PFN_vk##name>(gdpa(device, "vk" #name));             \
-    if (!r->f.name) {                                                                 \
-        log_line("overlay: vk" #name " is missing: no drawing on this device");       \
-        ok = false;                                                                   \
+Renderer* renderer_create(const DeviceInfo& info) {
+    auto* r = new Renderer;
+    r->info = info;
+    bool ok = info.set_data != nullptr;
+#define FN(name)                                                                       \
+    r->f.name = reinterpret_cast<PFN_vk##name>(info.gdpa(info.device, "vk" #name));     \
+    if (!r->f.name) {                                                                   \
+        log_line("overlay: vk" #name " is missing: no drawing on this device");         \
+        ok = false;                                                                     \
     }
     FN(GetSwapchainImagesKHR)
     FN(CreateImageView)
@@ -270,7 +404,6 @@ Renderer* renderer_create(VkDevice device, PFN_vkGetDeviceProcAddr gdpa, PFN_vkS
     FN(EndCommandBuffer)
     FN(CmdBeginRenderPass)
     FN(CmdEndRenderPass)
-    FN(CmdClearAttachments)
     FN(CreateFence)
     FN(DestroyFence)
     FN(WaitForFences)
@@ -279,7 +412,7 @@ Renderer* renderer_create(VkDevice device, PFN_vkGetDeviceProcAddr gdpa, PFN_vkS
     FN(DestroySemaphore)
     FN(QueueSubmit)
 #undef FN
-    if (!set_data) log_line("overlay: the loader gave no vkSetDeviceLoaderData: no drawing on this device");
+    if (!info.set_data) log_line("overlay: the loader gave no vkSetDeviceLoaderData: no drawing on this device");
     if (!ok) {
         delete r;
         return nullptr;
@@ -289,8 +422,10 @@ Renderer* renderer_create(VkDevice device, PFN_vkGetDeviceProcAddr gdpa, PFN_vkS
 
 void renderer_destroy(Renderer* r) {
     if (!r) return;
+    imgui_stop(r);
     for (auto& [handle, sc] : r->swapchains) release_swapchain(r, sc);
-    for (auto& [family, pool] : r->pools) r->f.DestroyCommandPool(r->device, pool, nullptr);
+    for (auto& [format, pass] : r->passes) r->f.DestroyRenderPass(r->info.device, pass, nullptr);
+    for (auto& [family, pool] : r->pools) r->f.DestroyCommandPool(r->info.device, pool, nullptr);
     delete r;
 }
 
@@ -319,11 +454,46 @@ void renderer_swapchain_destroyed(Renderer* r, VkSwapchainKHR handle) {
     r->swapchains.erase(it);
 }
 
+namespace {
+DrawResult draw(Renderer* r, VkQueue queue, const VkPresentInfoKHR& info, const Panel& panel, VkSemaphore* wait);
+}  // namespace
+
+std::string renderer_take_stats() {
+    auto& s = g_stats;
+    char buf[512];
+    int n = snprintf(buf, sizeof buf, "%u draws, CPU %.2f ms avg %.2f max, %u texture uploads (%.1f ms); presents by queue:",
+                     s.draws, s.draws ? s.cpu_ms / s.draws : 0.0, s.cpu_max_ms, s.uploads, s.upload_ms);
+    for (auto& [q, count] : s.presents)
+        if (n < int(sizeof buf) - 40) n += snprintf(buf + n, sizeof buf - size_t(n), " %llx:%u", (unsigned long long)q, count);
+    s = Stats{};
+    return buf;
+}
+
 DrawResult renderer_draw(Renderer* r, VkQueue queue, const VkPresentInfoKHR& info, const Panel& panel,
                          VkSemaphore* wait) {
-    if (!r || !panel.visible || info.swapchainCount == 0) return DrawResult::Skipped;
+    g_stats.presents[uint64_t(reinterpret_cast<uintptr_t>(queue))]++;
+    timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    DrawResult res = draw(r, queue, info, panel, wait);
+    if (res == DrawResult::Drawn) {
+        double ms = ms_since(t0);
+        g_stats.draws++;
+        g_stats.cpu_ms += ms;
+        g_stats.cpu_max_ms = std::max(g_stats.cpu_max_ms, ms);
+    }
+    return res;
+}
+
+namespace {
+
+DrawResult draw(Renderer* r, VkQueue queue, const VkPresentInfoKHR& info, const Panel& panel, VkSemaphore* wait) {
+    if (!r || !panel.visible || !panel.data || info.swapchainCount == 0) return DrawResult::Skipped;
     if (info.swapchainCount != 1) {
         if (r->once("multi")) log_line("overlay: a present of %u swapchains at once: not drawn", info.swapchainCount);
+        return DrawResult::Skipped;
+    }
+    if (g_owner && g_owner != r) {
+        if (r->once("owner")) log_line("overlay: another device draws the overlay: not drawn on this one");
         return DrawResult::Skipped;
     }
     auto q = r->queues.find(queue);
@@ -332,42 +502,70 @@ DrawResult renderer_draw(Renderer* r, VkQueue queue, const VkPresentInfoKHR& inf
         return DrawResult::Skipped;
     }
     uint32_t family = q->second;
-    if (family >= r->families.size() || !(r->families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
+    if (family >= r->info.families.size() || !(r->info.families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
         if (r->once("family")) log_line("overlay: present on queue family %u, which can't draw: not drawn", family);
         return DrawResult::Skipped;
     }
     auto s = r->swapchains.find(info.pSwapchains[0]);
     if (s == r->swapchains.end() || !s->second.usable) return DrawResult::Skipped;
     Swapchain& sc = s->second;
+    if (sc.color_space != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+        if (r->once("hdr")) log_line("overlay: colour space %d (HDR) is not drawn yet", int(sc.color_space));
+        return DrawResult::Skipped;
+    }
     uint32_t index = info.pImageIndices[0];
     if (index >= sc.images.size()) return DrawResult::Skipped;
     Image& im = sc.images[index];
     const Fn& f = r->f;
+    VkDevice dev = r->info.device;
 
-    // The last submit for this image is done (the image was presented and acquired again since).
-    if (f.WaitForFences(r->device, 1, &im.fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return DrawResult::Failed;
-    if (!cmd_for(r, im, family)) return DrawResult::Failed;
+    if (r->imgui_failed) return DrawResult::Failed;
+    if (!r->imgui) {
+        if (!imgui_start(r, queue, family, sc.format)) {
+            log_line("overlay: could not set up ImGui on this device");
+            imgui_stop(r);
+            r->imgui_failed = true;
+            return DrawResult::Failed;
+        }
+        log_line("overlay: ImGui ready (Vulkan %u.%u, queue family %u, format %d)",
+                 VK_API_VERSION_MAJOR(r->info.api_version), VK_API_VERSION_MINOR(r->info.api_version), family,
+                 int(sc.format));
+    }
+    if (queue != r->imgui_queue) {
+        if (r->once("other queue")) log_line("overlay: present on another queue than the first: not drawn");
+        return DrawResult::Skipped;
+    }
+    if (sc.format != r->pipeline_format) {
+        wait_slots(r);
+        ImGui_ImplVulkan_PipelineInfo pi{};
+        pi.RenderPass = pass_for(r, sc.format);
+        pi.Subpass = 0;
+        pi.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+        if (!pi.RenderPass) return DrawResult::Failed;
+        ImGui_ImplVulkan_CreateMainPipeline(&pi);
+        r->pipeline_format = sc.format;
+        log_line("overlay: pipeline made again for format %d", int(sc.format));
+    }
+
+    Slot& slot = r->slots[r->next_slot];
+    if (f.WaitForFences(dev, 1, &slot.fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return DrawResult::Failed;
+
+    ImGui_ImplVulkan_NewFrame();
+    DrawFrame(float(sc.extent.width), float(sc.extent.height), *panel.data);
+    ImDrawData* dd = ImGui::GetDrawData();
+    if (is_srgb(sc.format)) linearize(dd);
 
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    if (f.BeginCommandBuffer(im.cmd, &bi) != VK_SUCCESS) return DrawResult::Failed;
+    if (f.BeginCommandBuffer(slot.cmd, &bi) != VK_SUCCESS) return DrawResult::Failed;
     VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-    rp.renderPass = sc.pass;
+    rp.renderPass = pass_for(r, sc.format);
     rp.framebuffer = im.framebuffer;
     rp.renderArea = {{0, 0}, sc.extent};
-    f.CmdBeginRenderPass(im.cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
-    // SessionScope's fps blue (#5aaeff).
-    float c[3] = {0x5a / 255.0f, 0xae / 255.0f, 0xff / 255.0f};
-    if (is_srgb(sc.format))
-        for (float& v : c) v = srgb_to_linear(v);
-    VkClearAttachment clear{};
-    clear.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    clear.colorAttachment = 0;
-    clear.clearValue.color = {{c[0], c[1], c[2], 1.0f}};
-    VkClearRect rect{panel_rect(sc, panel), 0, 1};
-    f.CmdClearAttachments(im.cmd, 1, &clear, 1, &rect);
-    f.CmdEndRenderPass(im.cmd);
-    if (f.EndCommandBuffer(im.cmd) != VK_SUCCESS) return DrawResult::Failed;
+    f.CmdBeginRenderPass(slot.cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
+    ImGui_ImplVulkan_RenderDrawData(dd, slot.cmd);  // may upload font textures first (on imgui_queue, waiting)
+    f.CmdEndRenderPass(slot.cmd);
+    if (f.EndCommandBuffer(slot.cmd) != VK_SUCCESS) return DrawResult::Failed;
 
     std::vector<VkPipelineStageFlags> stages(info.waitSemaphoreCount, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -375,23 +573,26 @@ DrawResult renderer_draw(Renderer* r, VkQueue queue, const VkPresentInfoKHR& inf
     si.pWaitSemaphores = info.pWaitSemaphores;
     si.pWaitDstStageMask = stages.data();
     si.commandBufferCount = 1;
-    si.pCommandBuffers = &im.cmd;
+    si.pCommandBuffers = &slot.cmd;
     si.signalSemaphoreCount = 1;
     si.pSignalSemaphores = &im.done;
-    if (f.ResetFences(r->device, 1, &im.fence) != VK_SUCCESS) return DrawResult::Failed;
-    VkResult res = f.QueueSubmit(queue, 1, &si, im.fence);
+    if (f.ResetFences(dev, 1, &slot.fence) != VK_SUCCESS) return DrawResult::Failed;
+    VkResult res = f.QueueSubmit(queue, 1, &si, slot.fence);
     if (res != VK_SUCCESS) {
-        // The fence stays unsignalled: make a new one so the next wait doesn't hang.
-        f.DestroyFence(r->device, im.fence, nullptr);
+        // The fence stays unsignalled: a new one, so the next wait doesn't hang.
+        f.DestroyFence(dev, slot.fence, nullptr);
+        slot.fence = VK_NULL_HANDLE;
         VkFenceCreateInfo fe{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         fe.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-        if (f.CreateFence(r->device, &fe, nullptr, &im.fence) != VK_SUCCESS) im.fence = VK_NULL_HANDLE;
-        if (!im.fence) sc.usable = false;
+        if (f.CreateFence(dev, &fe, nullptr, &slot.fence) != VK_SUCCESS) r->imgui_failed = true;
         if (r->once("submit")) log_line("overlay: vkQueueSubmit failed (%d)", int(res));
         return DrawResult::Failed;
     }
+    r->next_slot = (r->next_slot + 1) % kSlots;
     *wait = im.done;
     return DrawResult::Drawn;
 }
+
+}  // namespace
 
 }  // namespace ss

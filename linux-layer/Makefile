@@ -17,11 +17,30 @@ LAYERDIR ?= $(HOME)/.local/share/vulkan/implicit_layer.d
 
 all: build/libSessionScopeLayer.so build/sessionscope-frames
 
-LAYER_SRC = src/layer.cpp src/render.cpp
+# The overlay's drawing is the Windows DLL's (overlay-hook/src/draw.cpp) with
+# Dear ImGui and its Vulkan backend (overlay-hook/third_party/imgui).
+HOOK     = ../overlay-hook
+IMGUI    = $(HOOK)/third_party/imgui
+DEFINES  = -DNDEBUG -DVK_NO_PROTOTYPES -DIMGUI_IMPL_VULKAN_NO_PROTOTYPES -DIMGUI_DISABLE_OBSOLETE_FUNCTIONS \
+           -DIMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS
+INCLUDES = -I$(IMGUI) -I$(IMGUI)/backends -I$(HOOK)/src
+OWN_SRC  = src/layer.cpp src/render.cpp src/fonts.cpp $(HOOK)/src/draw.cpp
+IMGUI_SRC = $(IMGUI)/imgui.cpp $(IMGUI)/imgui_draw.cpp $(IMGUI)/imgui_tables.cpp $(IMGUI)/imgui_widgets.cpp \
+            $(IMGUI)/backends/imgui_impl_vulkan.cpp
+OWN_OBJ  = $(patsubst %.cpp,build/obj/%.o,$(notdir $(OWN_SRC)))
+IMGUI_OBJ = $(patsubst %.cpp,build/obj/%.o,$(notdir $(IMGUI_SRC)))
+FONTS    = third_party/inter/Inter-Regular.ttf third_party/inter/Inter-SemiBold.ttf third_party/inter/Inter-Bold.ttf
+HEADERS  = src/render.h src/log.h src/shm.h $(HOOK)/src/shared.h $(HOOK)/src/draw.h
 
-build/libSessionScopeLayer.so: $(LAYER_SRC) src/render.h src/log.h src/shm.h src/exports.map ../overlay-hook/src/shared.h
-	@mkdir -p build
-	$(CXX) $(CXXFLAGS) -shared -Wl,--no-undefined -Wl,-z,defs -Wl,--exclude-libs,ALL -Wl,--version-script=src/exports.map -Wl,-Bsymbolic -o $@ $(LAYER_SRC) $(LDFLAGS) -lpthread -lrt
+vpath %.cpp src $(HOOK)/src $(IMGUI) $(IMGUI)/backends
+
+build/obj/fonts.o: $(FONTS)
+build/obj/%.o: %.cpp $(HEADERS)
+	@mkdir -p build/obj
+	$(CXX) $(CXXFLAGS) $(DEFINES) $(INCLUDES) $(if $(filter $@,$(IMGUI_OBJ)),-w) -c -o $@ $<
+
+build/libSessionScopeLayer.so: $(OWN_OBJ) $(IMGUI_OBJ) src/exports.map
+	$(CXX) $(CXXFLAGS) -shared -Wl,--no-undefined -Wl,-z,defs -Wl,--exclude-libs,ALL -Wl,--version-script=src/exports.map -Wl,-Bsymbolic -o $@ $(OWN_OBJ) $(IMGUI_OBJ) $(LDFLAGS) -lpthread -lrt
 
 build/sessionscope-frames: src/frames.cpp src/shm.h
 	@mkdir -p build
