@@ -14,16 +14,9 @@ use crate::applog::AppLog;
 use crate::framestats::{parse_row, Columns, SessionFrames};
 use crate::games::now_ms;
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 fn hidden(program: &Path) -> Command {
     let mut command = Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+    crate::platform::procs::no_console_window(&mut command);
     command
 }
 

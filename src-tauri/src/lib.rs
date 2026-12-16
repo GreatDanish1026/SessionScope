@@ -32,6 +32,7 @@ mod experiments;
 pub mod gamedriver;
 mod nvdrs;
 mod pccheck;
+mod platform;
 
 use std::path::PathBuf;
 use std::sync::Mutex;

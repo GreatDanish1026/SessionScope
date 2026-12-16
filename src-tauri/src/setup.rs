@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::platform::procs::modules;
 use crate::version::{file_info, FileInfo};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -165,53 +166,6 @@ impl Scanner {
         out.dedup();
         Some(out)
     }
-}
-
-#[cfg(windows)]
-fn modules(pid: u32) -> Option<Vec<PathBuf>> {
-    use windows_sys::Win32::Foundation::{CloseHandle, HMODULE};
-    use windows_sys::Win32::System::ProcessStatus::{EnumProcessModulesEx, GetModuleFileNameExW, LIST_MODULES_ALL};
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
-
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
-        if process.is_null() {
-            return None;
-        }
-        let mut handles: Vec<HMODULE> = vec![std::ptr::null_mut(); 1024];
-        let mut needed = 0u32;
-        let mut ok = false;
-        for _ in 0..3 {
-            let bytes = (handles.len() * std::mem::size_of::<HMODULE>()) as u32;
-            if EnumProcessModulesEx(process, handles.as_mut_ptr(), bytes, &mut needed, LIST_MODULES_ALL) == 0 {
-                break;
-            }
-            let count = needed as usize / std::mem::size_of::<HMODULE>();
-            if count <= handles.len() {
-                handles.truncate(count);
-                ok = true;
-                break;
-            }
-            handles = vec![std::ptr::null_mut(); count + 64];
-        }
-        let mut out = Vec::new();
-        if ok {
-            let mut buf = vec![0u16; 1024];
-            for module in handles {
-                let len = GetModuleFileNameExW(process, module, buf.as_mut_ptr(), buf.len() as u32) as usize;
-                if len > 0 {
-                    out.push(PathBuf::from(String::from_utf16_lossy(&buf[..len])));
-                }
-            }
-        }
-        CloseHandle(process);
-        ok.then_some(out)
-    }
-}
-
-#[cfg(not(windows))]
-fn modules(_pid: u32) -> Option<Vec<PathBuf>> {
-    None
 }
 
 #[cfg(test)]

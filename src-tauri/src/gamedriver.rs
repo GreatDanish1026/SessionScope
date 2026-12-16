@@ -296,7 +296,6 @@ fn matching(opts: &[Opt], def: &Def, value_of: &dyn Fn(u32) -> Option<u32>) -> O
     opts.iter().position(|o| o.writes.iter().all(|(id, v)| get(*id) == Some(*v)))
 }
 
-#[cfg(windows)]
 fn control(drs: &nvdrs::Session, exe: &str, d: &Def) -> Control {
     let ids = d.ids();
     let values: Vec<(u32, Option<nvdrs::Value>)> = ids.iter().map(|id| (*id, drs.game_value(exe, *id))).collect();
@@ -379,12 +378,9 @@ pub fn settings(conn: &Connection, game_id: i64) -> DriverSettings {
         out.reason = Some("SessionScope hasn't seen this game's exe yet: play it once.".into());
         return out;
     };
-    #[cfg(windows)]
-    {
-        out.profile = drs.profile_name(exe);
-        out.nvidia_profile = drs.profile_is_predefined(exe);
-        out.controls = DEFS.iter().map(|d| control(&drs, exe, d)).collect();
-    }
+    out.profile = drs.profile_name(exe);
+    out.nvidia_profile = drs.profile_is_predefined(exe);
+    out.controls = DEFS.iter().map(|d| control(&drs, exe, d)).collect();
     out
 }
 
@@ -470,16 +466,13 @@ fn apply_for_game(exes: &[String], name: &str, writes: &[(u32, Option<u32>)]) ->
         drs.set_for_game(exes, name, *id, *value)?;
     }
     // Override switches: on while any of their settings is set for the game.
-    #[cfg(windows)]
-    {
-        let mut flags: Vec<u32> = DEFS.iter().filter_map(|d| d.flag).collect();
-        flags.dedup();
-        for flag in flags {
-            let used = DEFS.iter().filter(|d| d.flag == Some(flag)).flat_map(|d| d.ids()).any(|id| {
-                exes.first().and_then(|e| drs.game_value(e, id)).is_some_and(|v| v.source == Source::Game && !v.predefined)
-            });
-            drs.set_for_game(exes, name, flag, used.then_some(1))?;
-        }
+    let mut flags: Vec<u32> = DEFS.iter().filter_map(|d| d.flag).collect();
+    flags.dedup();
+    for flag in flags {
+        let used = DEFS.iter().filter(|d| d.flag == Some(flag)).flat_map(|d| d.ids()).any(|id| {
+            exes.first().and_then(|e| drs.game_value(e, id)).is_some_and(|v| v.source == Source::Game && !v.predefined)
+        });
+        drs.set_for_game(exes, name, flag, used.then_some(1))?;
     }
     drs.save()
 }
@@ -585,17 +578,11 @@ pub fn own_value(conn: &Connection, game_id: i64, setting: &str) -> Result<Optio
     let id = setting_id(setting)?;
     let exes = game_exes(conn, game_id);
     let drs = nvdrs::Session::open()?;
-    #[cfg(windows)]
-    return Ok(exes
+    Ok(exes
         .first()
         .and_then(|exe| drs.game_value(exe, id))
         .filter(|v| v.source == Source::Game && !v.predefined)
-        .map(|v| v.value));
-    #[cfg(not(windows))]
-    {
-        let _ = (exes, drs, id);
-        Ok(None)
-    }
+        .map(|v| v.value))
 }
 
 #[cfg(test)]

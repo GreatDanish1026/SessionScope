@@ -1,0 +1,29 @@
+{
+  "bundle": {
+    "targets": [
+      "nsis"
+    ],
+    "resources": {
+      "resources/tools/PresentMon-2.5.1-x64.exe": "resources/tools/PresentMon-2.5.1-x64.exe",
+      "resources/tools/PresentMon-LICENSE.txt": "resources/tools/PresentMon-LICENSE.txt",
+      "resources/tools/SessionScopeOverlay.dll": "resources/tools/SessionScopeOverlay.dll",
+      "resources/tools/SessionScopeOverlay-THIRD-PARTY.txt": "resources/tools/SessionScopeOverlay-THIRD-PARTY.txt",
+      "pawnio/AMDFamily17.bin": "pawnio/AMDFamily17.bin",
+      "pawnio/IntelMSR.bin": "pawnio/IntelMSR.bin",
+      "pawnio/README.md": "pawnio/README.md"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "installer-hooks.nsh",
+        "startMenuFolder": "",
+        "displayLanguageSelector": false
+      }
+    }
+  }
+}

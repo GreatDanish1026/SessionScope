@@ -25,6 +25,11 @@ Order of work:
 
 1. **Layer prototype: present timing only.** Done and tested on Bazzite with a Proton DX12 game (see below).
 2. **Platform split in the Rust crate.** Move the Windows-specific modules behind one platform module with `cfg(target_os)`, with no change in behaviour on Windows. The Windows-specific ones are `capture` / `presentmon`, `procs`, `telemetry`, `gpu` (partly), `sensors`, `system`, `overlay`, `ingame`, `pccheck`, `nvdrs` / `gamedriver`, `rtss`, `shell`, `setup`, `notify`, `version`.
+   - **Done (2026-12-16), not yet built on Windows.** `src/platform/{windows,linux}/<area>.rs`, chosen in `platform/mod.rs`. Areas: `procs`, `system`, `version`, `notify`, `autostart`, `gpu`, `cpu`, `nvml`, `rtss`, `pccheck`, `window`, `ingame`, `sensors`, `nvdrs`. Windows code moved verbatim. The old modules keep their types and shared logic and re-export the platform items, so callers are unchanged. The Linux files are stand-ins that the step 3 back ends replace.
+   - Left in place on purpose: the store scanners in `library/` (a store's code stays together; EA and Ubisoft return nothing on Linux), and the ungated Windows-only code in `capture` / `presentmon` (PresentMon) and in `sensors` (PawnIO setup, scheduled task). Both get replaced when their Linux back ends arrive. Only live-hardware tests still carry `cfg(windows)`.
+   - `tauri.conf.json` holds what is shared. `tauri.windows.conf.json` (NSIS, bundled PresentMon, overlay DLL, PawnIO) and `tauri.linux.conf.json` (AppImage) are merged on top by Tauri.
+   - The Linux build runs (welcome screen under WebKitGTK, tray icon). Linux `cargo test`: 101 pass, 8 fail. 4 fail because they parse Windows paths with `std::path`, which on Linux does not split on `\`; Proton's argv0 is such a path, so name/exe matching needs a separator-agnostic split in step 3. The other 4 read this machine's GPU, CPU and modules, which the stand-ins don't provide.
+   - Checking the Windows side from Linux: `cargo check --tests --target x86_64-pc-windows-gnu` (in ssdev: `rustup target add x86_64-pc-windows-gnu`, `mingw64-gcc`). The MSVC target can't build ring / aws-lc here. tauri-build needs `resources/tools/SessionScopeOverlay.dll` to exist (gitignored, built by build.ps1); an empty placeholder is enough for a check.
 3. **Linux back ends:**
    - processes from `/proc`: Proton games run as Wine processes, so match them by `SteamAppId` in `/proc/<pid>/environ` and by argv[0], which is the Windows exe path
    - game library from Steam's `libraryfolders.vdf` and app manifests, plus Heroic and Lutris
@@ -85,6 +90,8 @@ Still to test: Resonance: A Plague Tale Legacy (app id 2713000, still downloadin
   From the host: `distrobox enter ssdev -- make -C ~/SessionScope/linux-layer install`.
 - Run Claude Code on the host, so it sees Steam, game processes, `/dev/shm` and the logs directly.
 - Start a Steam game with `steam steam://rungameid/<appid>` (Resonance's app id is in its Steam store URL). The maintainer plays; Claude reads the reader's output and `~/.local/state/sessionscope/layer.log`.
-- For the Tauri app later, the container also needs Rust, Node 20+, `webkit2gtk4.1-devel`, `libappindicator-gtk3-devel`, `librsvg2-devel` and `openssl-devel`.
+- For the Tauri app the container also has `webkit2gtk4.1-devel`, `libappindicator-gtk3-devel`, `librsvg2-devel`, `openssl-devel`, `nodejs` / `npm` and `mingw64-gcc` (Rust comes from the shared `~/.cargo`).
+  - `~/.npm` holds entries owned by an old container's sub-uid, so npm runs with `--cache ~/.cache/sessionscope-npm`.
+  - Running the debug app: `npx vite --port 5174 --strictPort` in one shell, `./target/debug/sessionscope` in `src-tauri` in another, both in ssdev. Inside the container WebKit has no NVIDIA EGL and renders in software; that is fine for development.
 
 The Windows side keeps working from this same branch, so push before switching machines and pull after.

@@ -58,20 +58,8 @@
   },
   "bundle": {
     "active": true,
-    "targets": [
-      "nsis"
-    ],
     "publisher": "GreatDanish",
     "copyright": "Copyright (c) 2026 GreatDanish",
-    "resources": {
-      "resources/tools/PresentMon-2.5.1-x64.exe": "resources/tools/PresentMon-2.5.1-x64.exe",
-      "resources/tools/PresentMon-LICENSE.txt": "resources/tools/PresentMon-LICENSE.txt",
-      "resources/tools/SessionScopeOverlay.dll": "resources/tools/SessionScopeOverlay.dll",
-      "resources/tools/SessionScopeOverlay-THIRD-PARTY.txt": "resources/tools/SessionScopeOverlay-THIRD-PARTY.txt",
-      "pawnio/AMDFamily17.bin": "pawnio/AMDFamily17.bin",
-      "pawnio/IntelMSR.bin": "pawnio/IntelMSR.bin",
-      "pawnio/README.md": "pawnio/README.md"
-    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -82,20 +70,7 @@
     "shortDescription": "Game performance tracker",
     "longDescription": "Automatic per-session game performance tracking for Windows.",
     "homepage": "https://github.com/GreatDanish1026/SessionScope",
-    "license": "MIT",
-    "windows": {
-      "webviewInstallMode": {
-        "type": "downloadBootstrapper",
-        "silent": true
-      },
-      "nsis": {
-        "installMode": "currentUser",
-        "installerIcon": "icons/icon.ico",
-        "installerHooks": "installer-hooks.nsh",
-        "startMenuFolder": "",
-        "displayLanguageSelector": false
-      }
-    }
+    "license": "MIT"
   },
   "plugins": {
     "updater": {

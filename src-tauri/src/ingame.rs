@@ -12,6 +12,8 @@ use std::sync::atomic::{fence, AtomicU32, Ordering};
 
 use crate::monitor::LiveSession;
 use crate::overlay::OverlaySettings;
+use crate::platform::ingame::{wide, Mapping};
+pub use crate::platform::ingame::{anti_cheat_in_process, load_into};
 
 pub const DLL_FILE: &str = "SessionScopeOverlay.dll";
 const MAGIC: u32 = 0x564F_5353;
@@ -147,9 +149,9 @@ impl Block {
 /// The shared block for one game process. Created before the DLL is loaded;
 /// unmapped when the game is no longer followed (the DLL keeps its own view).
 pub struct Shared {
-    #[cfg(windows)]
-    handle: windows_sys::Win32::Foundation::HANDLE,
     block: *mut Block,
+    /// Unmapped when dropped (see platform::ingame).
+    _mapping: Mapping,
 }
 
 // The block is only written from the overlay thread; the raw pointer is what
@@ -157,38 +159,21 @@ pub struct Shared {
 unsafe impl Send for Shared {}
 
 impl Shared {
-    #[cfg(windows)]
     pub fn create(pid: u32, log_dir: &Path) -> Result<Shared, String> {
-        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-        use windows_sys::Win32::System::Memory::{CreateFileMappingW, MapViewOfFile, FILE_MAP_ALL_ACCESS, PAGE_READWRITE};
-        let name: Vec<u16> = format!("Local\\SessionScopeOverlay-{pid}").encode_utf16().chain([0]).collect();
-        let size = std::mem::size_of::<Block>() as u32;
+        let mapping = Mapping::create(pid, std::mem::size_of::<Block>())?;
+        let block = mapping.ptr() as *mut Block;
+        // SAFETY: the mapping is at least one Block long and lives as long as `self`.
         unsafe {
-            let handle = CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, 0, size, name.as_ptr());
-            if handle.is_null() {
-                return Err(format!("Could not create the overlay's shared memory ({})", std::io::Error::last_os_error()));
-            }
-            let view = MapViewOfFile(handle, FILE_MAP_ALL_ACCESS, 0, 0, size as usize);
-            if view.Value.is_null() {
-                CloseHandle(handle);
-                return Err(format!("Could not map the overlay's shared memory ({})", std::io::Error::last_os_error()));
-            }
-            let block = view.Value as *mut Block;
             // A fresh mapping is zeroed; one left by an earlier SessionScope for this pid keeps the DLL's fields.
             let b = &mut *block;
             b.magic = MAGIC;
             b.version = VERSION;
-            let dir: Vec<u16> = log_dir.as_os_str().encode_wide_lossy();
+            let dir: Vec<u16> = wide(log_dir.as_os_str());
             let n = dir.len().min(259);
             b.log_dir = [0; 260];
             b.log_dir[..n].copy_from_slice(&dir[..n]);
-            Ok(Shared { handle, block })
         }
-    }
-
-    #[cfg(not(windows))]
-    pub fn create(_pid: u32, _log_dir: &Path) -> Result<Shared, String> {
-        Err("The in-game overlay is Windows-only".into())
+        Ok(Shared { _mapping: mapping, block })
     }
 
     /// Publishes settings and figures (sequence lock: odd while writing).
@@ -212,34 +197,6 @@ impl Shared {
             api: unsafe { std::ptr::read_volatile(&block.dll_api) },
             format: unsafe { std::ptr::read_volatile(&block.dll_format) },
         }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for Shared {
-    fn drop(&mut self) {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Memory::{UnmapViewOfFile, MEMORY_MAPPED_VIEW_ADDRESS};
-        unsafe {
-            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.block as _ });
-            CloseHandle(self.handle);
-        }
-    }
-}
-
-trait EncodeWide {
-    fn encode_wide_lossy(&self) -> Vec<u16>;
-}
-
-impl EncodeWide for std::ffi::OsStr {
-    #[cfg(windows)]
-    fn encode_wide_lossy(&self) -> Vec<u16> {
-        use std::os::windows::ffi::OsStrExt;
-        self.encode_wide().collect()
-    }
-    #[cfg(not(windows))]
-    fn encode_wide_lossy(&self) -> Vec<u16> {
-        self.to_string_lossy().encode_utf16().collect()
     }
 }
 
@@ -270,7 +227,7 @@ const ANTI_CHEAT: &[(&str, &str)] = &[
     ("anticheat", "anti-cheat"),
 ];
 
-fn anti_cheat_name(file_name: &str) -> Option<&'static str> {
+pub(crate) fn anti_cheat_name(file_name: &str) -> Option<&'static str> {
     let lower = file_name.to_lowercase();
     ANTI_CHEAT.iter().find(|(key, _)| {
         if key.len() <= 4 {
@@ -307,37 +264,6 @@ pub fn anti_cheat_in_dir(dir: &Path) -> Option<&'static str> {
         }
         level = next;
     }
-    None
-}
-
-/// Anti-cheat modules loaded in the running game.
-#[cfg(windows)]
-pub fn anti_cheat_in_process(pid: u32) -> Option<&'static str> {
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, MODULEENTRY32W, TH32CS_SNAPMODULE,
-    };
-    unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid);
-        if snap == INVALID_HANDLE_VALUE {
-            return None;
-        }
-        let mut entry: MODULEENTRY32W = std::mem::zeroed();
-        entry.dwSize = std::mem::size_of::<MODULEENTRY32W>() as u32;
-        let mut found = None;
-        let mut ok = Module32FirstW(snap, &mut entry) != 0;
-        while ok && found.is_none() {
-            let len = entry.szModule.iter().position(|&c| c == 0).unwrap_or(entry.szModule.len());
-            found = anti_cheat_name(&String::from_utf16_lossy(&entry.szModule[..len]));
-            ok = Module32NextW(snap, &mut entry) != 0;
-        }
-        CloseHandle(snap);
-        found
-    }
-}
-
-#[cfg(not(windows))]
-pub fn anti_cheat_in_process(_pid: u32) -> Option<&'static str> {
     None
 }
 
@@ -388,84 +314,6 @@ pub fn dll_path(app: &tauri::AppHandle) -> Option<PathBuf> {
     #[cfg(debug_assertions)]
     list.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources").join("tools").join(DLL_FILE));
     list.into_iter().find(|p| p.is_file())
-}
-
-/// Loads the DLL into the game: LoadLibraryW on a thread in the game. Refuses
-/// 32-bit games (the DLL is 64-bit).
-#[cfg(windows)]
-pub fn load_into(pid: u32, dll: &Path) -> Result<(), String> {
-    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-    use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    use windows_sys::Win32::System::Memory::{VirtualAllocEx, VirtualFreeEx, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE};
-    use windows_sys::Win32::System::Threading::{
-        CreateRemoteThread, GetExitCodeThread, IsWow64Process2, OpenProcess, WaitForSingleObject, PROCESS_CREATE_THREAD,
-        PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
-    };
-    let err = |what: &str| format!("{what} ({})", std::io::Error::last_os_error());
-    let path: Vec<u16> = dll.as_os_str().encode_wide_lossy().into_iter().chain([0]).collect();
-    let bytes = path.len() * 2;
-    unsafe {
-        let process = OpenProcess(
-            PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ,
-            0,
-            pid,
-        );
-        if process.is_null() {
-            return Err(err("Could not open the game process"));
-        }
-        let result = (|| {
-            let (mut machine, mut native) = (0u16, 0u16);
-            if IsWow64Process2(process, &mut machine, &mut native) != 0 && machine != 0 {
-                return Err("the game is 32-bit (the in-game overlay is 64-bit only)".to_string());
-            }
-            let memory = VirtualAllocEx(process, std::ptr::null(), bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-            if memory.is_null() {
-                return Err(err("Could not reserve memory in the game"));
-            }
-            let mut thread = std::ptr::null_mut();
-            let written = WriteProcessMemory(process, memory, path.as_ptr().cast(), bytes, std::ptr::null_mut());
-            let kernel32: Vec<u16> = "kernel32.dll".encode_utf16().chain([0]).collect();
-            let load = GetProcAddress(GetModuleHandleW(kernel32.as_ptr()), c"LoadLibraryW".as_ptr().cast());
-            if written != 0 {
-                if let Some(load) = load {
-                    thread = CreateRemoteThread(
-                        process,
-                        std::ptr::null(),
-                        0,
-                        Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(*mut core::ffi::c_void) -> u32>(load)),
-                        memory,
-                        0,
-                        std::ptr::null_mut(),
-                    );
-                }
-            }
-            let outcome = if thread.is_null() {
-                Err(err("Could not start the overlay in the game"))
-            } else {
-                let waited = WaitForSingleObject(thread, 10_000);
-                let mut code = 0u32;
-                GetExitCodeThread(thread, &mut code);
-                CloseHandle(thread);
-                if waited != WAIT_OBJECT_0 {
-                    Err("the game did not load the overlay in time".to_string())
-                } else if code == 0 {
-                    Err("the game refused to load the overlay".to_string())
-                } else {
-                    Ok(())
-                }
-            };
-            VirtualFreeEx(process, memory, 0, MEM_RELEASE);
-            outcome
-        })();
-        CloseHandle(process);
-        result
-    }
-}
-
-#[cfg(not(windows))]
-pub fn load_into(_pid: u32, _dll: &Path) -> Result<(), String> {
-    Err("The in-game overlay is Windows-only".into())
 }
 
 #[cfg(test)]

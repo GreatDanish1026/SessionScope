@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
 
 use crate::games;
+use crate::platform::window as win;
 use crate::ingame::{self, Figures};
 use crate::monitor::{LiveSession, Monitor};
 use crate::rtss;
@@ -444,10 +445,7 @@ fn create(app: &AppHandle) {
     match built {
         Ok(w) => {
             let _ = w.set_ignore_cursor_events(true);
-            #[cfg(windows)]
-            if let Ok(hwnd) = w.hwnd() {
-                win::make_passive(hwnd.0 as _);
-            }
+            win::set_passive(&w);
         }
         Err(e) => eprintln!("Could not create the overlay: {e}"),
     }
@@ -496,32 +494,20 @@ fn place(app: &AppHandle, w: &tauri::WebviewWindow, fg: Option<(isize, u32)>) {
     let _ = w.set_size(PhysicalSize::new(width.max(1) as u32, height.max(1) as u32));
     let _ = w.set_position(PhysicalPosition::new(x, y));
     // The window library rewrites extended styles on some changes: re-assert.
-    #[cfg(windows)]
-    if let Ok(hwnd) = w.hwnd() {
-        win::make_passive(hwnd.0 as _);
-        win::keep_topmost(hwnd.0 as _);
-    }
+    win::reassert_passive(w);
 }
 
 /// Shows the overlay without activating it (the game keeps focus).
 fn show_passive(w: &tauri::WebviewWindow) {
-    #[cfg(windows)]
-    if let Ok(hwnd) = w.hwnd() {
-        win::make_passive(hwnd.0 as _);
-        win::show_no_activate(hwnd.0 as _);
-        win::keep_topmost(hwnd.0 as _);
-        return;
+    if !win::show_passive(w) {
+        let _ = w.show();
     }
-    let _ = w.show();
 }
 
 fn hide_native(w: &tauri::WebviewWindow) {
-    #[cfg(windows)]
-    if let Ok(hwnd) = w.hwnd() {
-        win::hide(hwnd.0 as _);
-        return;
+    if !win::hide_native(w) {
+        let _ = w.hide();
     }
-    let _ = w.hide();
 }
 
 fn foreground_window() -> Option<(isize, u32)> {
@@ -536,94 +522,4 @@ pub fn foreground_fullscreen() -> Option<(u32, bool)> {
     let window = win::window_rect(hwnd)?;
     let covers = window.0 <= monitor.0 && window.1 <= monitor.1 && window.2 >= monitor.2 && window.3 >= monitor.3;
     Some((pid, covers))
-}
-
-#[cfg(windows)]
-mod win {
-    use windows_sys::Win32::Foundation::{HWND, RECT};
-    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, SetWindowLongPtrW, SetWindowPos,
-        ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE,
-        WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_EX_LAYERED,
-    };
-
-    /// Never activated by clicks or Windows, hidden from Alt+Tab.
-    pub fn make_passive(hwnd: HWND) {
-        unsafe {
-            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let want = (style & !(WS_EX_APPWINDOW as isize))
-                | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED) as isize;
-            if want != style {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
-            }
-        }
-    }
-
-    pub fn show_no_activate(hwnd: HWND) {
-        unsafe {
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        }
-    }
-
-    pub fn hide(hwnd: HWND) {
-        unsafe {
-            ShowWindow(hwnd, SW_HIDE);
-        }
-    }
-
-    pub fn keep_topmost(hwnd: HWND) {
-        unsafe {
-            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        }
-    }
-
-    pub fn foreground() -> Option<(isize, u32)> {
-        unsafe {
-            let hwnd = GetForegroundWindow();
-            if hwnd.is_null() {
-                return None;
-            }
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(hwnd, &mut pid);
-            Some((hwnd as isize, pid))
-        }
-    }
-
-    pub fn window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
-        unsafe {
-            let mut r: RECT = std::mem::zeroed();
-            if windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd as HWND, &mut r) == 0 {
-                return None;
-            }
-            Some((r.left, r.top, r.right, r.bottom))
-        }
-    }
-
-    /// Full monitor rectangle (physical px) of the monitor showing `hwnd`.
-    pub fn monitor_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
-        unsafe {
-            let monitor = MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONEAREST);
-            let mut info: MONITORINFO = std::mem::zeroed();
-            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-            if GetMonitorInfoW(monitor, &mut info) == 0 {
-                return None;
-            }
-            let RECT { left, top, right, bottom } = info.rcMonitor;
-            Some((left, top, right, bottom))
-        }
-    }
-}
-
-#[cfg(not(windows))]
-mod win {
-    pub fn foreground() -> Option<(isize, u32)> {
-        None
-    }
-    pub fn monitor_rect(_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
-        None
-    }
-    pub fn window_rect(_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
-        None
-    }
 }
