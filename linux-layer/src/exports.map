@@ -1,0 +1,9 @@
+/* Only the loader's entry point is exported. Everything else, including the
+   statically linked libstdc++, stays private so it can't clash with a game's
+   own copy. */
+{
+  global:
+    vkNegotiateLoaderLayerInterfaceVersion;
+  local:
+    *;
+};
