@@ -80,9 +80,15 @@ fn vdf_value(contents: &str, key: &str) -> Option<String> {
 }
 
 pub fn scan() -> Vec<ScannedGame> {
-    let Some(root) = steam_root() else {
-        return Vec::new();
-    };
+    match steam_root() {
+        Some(root) => scan_from(&root),
+        None => Vec::new(),
+    }
+}
+
+/// The games in every library of the Steam installed at `root`.
+pub fn scan_from(root: &std::path::Path) -> Vec<ScannedGame> {
+    let root = root.to_path_buf();
     let mut libraries = vec![root.clone()];
     if let Ok(contents) = fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf")) {
         for path in vdf_values(&contents, "path") {

@@ -60,6 +60,11 @@ pub fn image_path(pid: u32) -> Option<PathBuf> {
     (ok != 0).then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..size as usize])))
 }
 
+/// Steam's app id comes from a process's environment on Linux only.
+pub fn steam_app_id(_pid: u32) -> Option<String> {
+    None
+}
+
 pub fn working_set(pid: u32) -> Option<u64> {
     let handle = open(pid)?;
     let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };

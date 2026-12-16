@@ -64,6 +64,7 @@ const HELPER_PATTERNS: &[&str] = &[
 const WINE_PROCESSES: &[&str] = &[
     "steam.exe", // Proton's stand-in for the Steam client
     "services.exe",
+    "lsass.exe",
     "winedevice.exe",
     "plugplay.exe",
     "svchost.exe",
@@ -85,6 +86,14 @@ const WINE_PROCESSES: &[&str] = &[
     "ngen.exe",
     "nvngx_update.exe",
 ];
+
+/// Normalized folders of Wine's own programs: the prefix's Windows folder
+/// and the Wine inside a Proton build (`files/lib/wine`, `files/share/wine`).
+fn in_wine_system_folder(normalized: &str) -> bool {
+    [r"\drive_c\windows\", r"\files\lib\wine\", r"\files\share\wine\"]
+        .iter()
+        .any(|folder| normalized.contains(folder))
+}
 
 pub fn is_helper(exe: &str) -> bool {
     let lower = exe.to_lowercase();
@@ -157,14 +166,16 @@ impl Matcher {
         self.names.get(&game_id).map(String::as_str)
     }
 
-    /// The game this process belongs to; `None` for non-games, helpers and ignored games.
+    /// `match_launched` without a Steam app id (as on Windows).
+    #[cfg(test)]
     pub fn match_process(&self, exe: &str, path: Option<&Path>) -> Option<i64> {
         self.match_launched(exe, path, None)
     }
 
-    /// As `match_process`, for a process started with this `SteamAppId`
-    /// (Linux). `path` is where the process's program really is, if known: for
-    /// a Wine process its exe, not Wine's loader.
+    /// The game this process belongs to; `None` for non-games, helpers and
+    /// ignored games. `steam_app_id`: the `SteamAppId` it was started with
+    /// (Linux; None on Windows). `path` is where the process's program really
+    /// is, if known: for a Wine process its exe, not Wine's loader.
     pub fn match_launched(&self, exe: &str, path: Option<&Path>, steam_app_id: Option<&str>) -> Option<i64> {
         let exe = crate::library::file_name_any(exe);
         if is_helper(exe) {
@@ -184,9 +195,12 @@ impl Matcher {
     fn lookup(&self, exe: &str, path: Option<&Path>, steam_app_id: Option<&str>) -> Option<(i64, bool)> {
         if let Some((id, ignored, folder)) = steam_app_id.and_then(|app| self.steam.get(app)) {
             let lower = exe.to_lowercase();
-            let windows_exe = lower.ends_with(".exe") && !WINE_PROCESSES.contains(&lower.as_str());
-            let in_folder = path.is_some_and(|p| normalize_dir(p).starts_with(folder.as_str()));
-            return (windows_exe || in_folder).then_some((*id, *ignored));
+            let full = path.map(normalize_dir);
+            let in_folder = full.as_deref().is_some_and(|p| p.starts_with(folder.as_str()));
+            let windows_exe = lower.ends_with(".exe")
+                && !WINE_PROCESSES.contains(&lower.as_str())
+                && !full.as_deref().is_some_and(in_wine_system_folder);
+            return (in_folder || windows_exe).then_some((*id, *ignored));
         }
         match path {
             Some(path) => {
@@ -299,9 +313,10 @@ mod tests {
         let m = linux_matcher();
         // What the layer saw: argv0 is a Windows path, the image is Wine's loader.
         let argv0 = r"S:\steamapps\common\The Sinking City 2\PlayGround\Binaries\Win64\TheSinkingCity2.exe";
-        let loader = Path::new("/home/u/.local/share/Steam/compatibilitytools.d/GE/files/lib/wine/wine64-preloader");
+        // The path, when found, is argv0 through the prefix's drive links.
+        let real = "/home/u/.local/share/Steam/steamapps/common/The Sinking City 2/PlayGround/Binaries/Win64/x.exe";
         assert_eq!(m.match_launched(argv0, None, Some("2825860")), Some(1));
-        assert_eq!(m.match_launched(argv0, Some(loader), Some("2825860")), Some(1));
+        assert_eq!(m.match_launched(argv0, Some(Path::new(real)), Some("2825860")), Some(1));
         assert_eq!(m.match_launched("TheSinkingCity2.exe", None, Some("2825860")), Some(1));
         // The id wins over a name another game also uses.
         assert_eq!(m.match_launched(r"C:\x\Hades.exe", None, Some("2713000")), Some(2));
@@ -329,6 +344,21 @@ mod tests {
         ] {
             assert_eq!(m.match_launched(argv0, None, Some("2825860")), None, "{argv0}");
         }
+        // Seen with Resonance: Wine's programs, known by where they are.
+        let pfx = "/home/u/.local/share/Steam/steamapps/compatdata/2825860/pfx/drive_c/windows/system32";
+        let proton = "/home/u/.local/share/Steam/compatibilitytools.d/Proton-GE Latest/files";
+        for path in [
+            format!("{pfx}/lsass.exe"),
+            format!("{pfx}/someservice.exe"),
+            format!("{proton}/share/wine/../xalia/xalia.exe"),
+            format!("{proton}/lib/wine/x86_64-windows/winecfg.exe"),
+        ] {
+            let exe = crate::library::file_name_any(&path);
+            assert_eq!(m.match_launched(exe, Some(Path::new(&path)), Some("2825860")), None, "{path}");
+        }
+        // A launcher installed in the prefix (outside Windows' folder) still counts.
+        let launcher = "/home/u/.local/share/Steam/steamapps/compatdata/2825860/pfx/drive_c/Program Files/L/l.exe";
+        assert_eq!(m.match_launched("l.exe", Some(Path::new(launcher)), Some("2825860")), Some(1));
     }
 
     #[test]

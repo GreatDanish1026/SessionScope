@@ -456,7 +456,8 @@ impl Worker {
             let stale = cache.get(&proc.pid).is_some_and(|i| i.exe != proc.exe);
             if stale || !cache.contains_key(&proc.pid) {
                 let path = procs::image_path(proc.pid);
-                let game_id = matcher.match_process(&proc.exe, path.as_deref());
+                let app_id = procs::steam_app_id(proc.pid);
+                let game_id = matcher.match_launched(&proc.exe, path.as_deref(), app_id.as_deref());
                 cache.insert(
                     proc.pid,
                     ProcInfo {
