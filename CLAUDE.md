@@ -23,7 +23,7 @@ About half the Rust code is already platform-neutral: `analysis`, `db`, `framest
 
 Order of work:
 
-1. **Layer prototype: present timing only.** Done; the next step is testing it on Bazzite (see below).
+1. **Layer prototype: present timing only.** Done and tested on Bazzite with a Proton DX12 game (see below).
 2. **Platform split in the Rust crate.** Move the Windows-specific modules behind one platform module with `cfg(target_os)`, with no change in behaviour on Windows. The Windows-specific ones are `capture` / `presentmon`, `procs`, `telemetry`, `gpu` (partly), `sensors`, `system`, `overlay`, `ingame`, `pccheck`, `nvdrs` / `gamedriver`, `rtss`, `shell`, `setup`, `notify`, `version`.
 3. **Linux back ends:**
    - processes from `/proc`: Proton games run as Wine processes, so match them by `SteamAppId` in `/proc/<pid>/environ` and by argv[0], which is the Windows exe path
@@ -55,16 +55,22 @@ Not coming to Linux: NVIDIA driver settings (NVAPI DRS), the Windows PC checks (
 - libstdc++ and libgcc are linked statically, and only `vkNegotiateLoaderLayerInterfaceVersion` is exported (`src/exports.map`). This matters because Proton games run inside the Steam Linux Runtime container (pressure-vessel), whose libstdc++ can be older than the host's.
 - Building and testing:
   - `make install` installs for the user, without root: the library goes to `~/.local/share/sessionscope/lib64/`, the reader to `~/.local/share/sessionscope/bin/`, and the manifest to `~/.local/share/vulkan/implicit_layer.d/`. `make uninstall` removes them.
-  - `sh test.sh` runs vkcube for 900 frames with the layer and the reader, checks that `/dev/shm` is cleaned up, and checks that the layer stays out without the variable.
+  - `sh test.sh` runs vkcube for 900 frames with the layer and the reader, checks that `/dev/shm` is cleaned up, and checks that the layer stays out without the variable. It sets `DISABLE_LSFG=1`.
 
 **Tested:** Fedora 44 under WSL on Windows, vkcube on the D3D12 Vulkan driver (Dozen). All 900 frames were counted at a steady 62 fps, the reader followed along, nothing was left in shared memory, and the layer did not load without the variable. One bug found on the way: a next-layer `vkGetInstanceProcAddr` must be called with the real instance, never `VK_NULL_HANDLE` (Mesa's device-select layer crashed on it).
 
-**Not tested yet: Bazzite and a Proton game.** The first test is Resonance: A Plague Tale Legacy (Steam, DX12 with DLSS Frame Generation, so presents alternate rendered and generated frames). It should answer:
-- Does the layer load inside pressure-vessel? The log gets an `instance:` line if it does.
-- Is the container's `/dev/shm` the host's? The reader finds the game if it is.
-- Does the game keep its host pid? If not, the reader prints "pid … not visible from here", and the app has to match games by SteamAppId or argv0 instead.
-- Which swapchain is the game's? DXVK and VKD3D can create more than one; the log lists each.
-- Does the frame rate match the game's own counter or MangoHud?
+**Tested on Bazzite (2026-12-16)**, RTX 5080 (driver 620.85.02), KDE Wayland, 165 Hz TV:
+- vkcube on the host: all 900 frames at 165 fps (FIFO), `/dev/shm` cleaned up, layer out without the variable.
+- **The Sinking City 2** (app id 2825860, DX12 through vkd3d-proton, Proton-GE, DLSS Frame Generation on):
+  - The layer loads inside pressure-vessel. The container's `/dev/shm` is the host's, and the game keeps its host pid: the reader on the host sees it directly.
+  - Header: exe is `.../Proton-GE Latest/files/lib/wine/i386-unix/wine64-preloader` (useless for matching), argv0 is `S:\steamapps\common\The Sinking City 2\PlayGround\Binaries\Win64\TheSinkingCity2.exe`, SteamAppId is `2825860`. **The app matches Proton games by SteamAppId, then by the file name of argv0.**
+  - Swapchain 1 is replaced by swapchain 2 two seconds later (both 3840x2160, format 44, FIFO). The busiest-swapchain rule picks the right one.
+  - Proton helpers (`xalia.exe`, `nvngx_update.exe` and instances with no name) load the layer as well but never present, so they are ignored. vkd3d also opens a device on the Ryzen iGPU (RADV); that does not matter.
+  - In game: 161–165 fps, median 6.03 ms, matching the game's own counter (capped at 165 by the TV). Menus and loading ran uncapped at about 237 fps, with stalls of up to 3 s in the first 20 s. **The app should leave loading out of a session's statistics** (or let frames settle first).
+  - With frame generation the presents are evenly paced (odd and even intervals both 6.04 ms median), so the layer counts output frames and cannot tell generated ones from rendered ones by timing.
+- **lsfg-vk** (Lossless Scaling layer, `VkLayer_LS_frame_generation`) is installed as an implicit layer with no enable variable, so it loads in every Vulkan app. It sits above our layer, so its generated frames are counted as presents (vkcube with its 4× profile gave about 3,600 presents for 900 frames). Plain vkcube segfaults with lsfg-vk loaded, even without our layer. Tests use `DISABLE_LSFG=1`. The Sinking City 2 launch options: `DISABLE_LSFG=1 SESSIONSCOPE_LAYER=1 %command%`.
+
+Still to test: Resonance: A Plague Tale Legacy (app id 2713000, still downloading), a native Vulkan game, and a DX11 (DXVK) game.
 
 ## Development on Bazzite
 

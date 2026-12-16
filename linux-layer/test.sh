@@ -8,6 +8,9 @@ make -s
 make -s install
 rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/sessionscope/layer.log"
 FRAMES="$HOME/.local/share/sessionscope/bin/sessionscope-frames"
+# lsfg-vk (Lossless Scaling) is an always-on implicit layer: it would add its
+# generated frames, and plain vkcube crashes under it. Keep it out of the test.
+export DISABLE_LSFG=1
 
 echo "== layer on: vkcube for 900 frames, reader running alongside"
 "$FRAMES" > /tmp/ss-frames.txt 2>&1 &
