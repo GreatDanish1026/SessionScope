@@ -54,9 +54,34 @@ pub fn steam_root() -> Option<PathBuf> {
     fallback.is_dir().then_some(fallback)
 }
 
+/// Linux: `~/.steam/root` (the link Steam keeps to its install), then the
+/// usual places of the native and the Flatpak client. Returned with links
+/// resolved (on Bazzite `/home` is a link to `/var/home`), as the kernel
+/// reports game processes' paths.
 #[cfg(not(windows))]
 pub fn steam_root() -> Option<PathBuf> {
-    None
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    [
+        ".steam/root",
+        ".local/share/Steam",
+        ".steam/steam",
+        ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+        ".var/app/com.valvesoftware.Steam/data/Steam",
+    ]
+    .iter()
+    .map(|p| home.join(p))
+    .find(|p| p.join("steamapps").is_dir())
+    .map(|p| real_path(&p))
+}
+
+/// The path with links resolved where it exists (Linux; Windows keeps the
+/// path as given, as before).
+fn real_path(path: &std::path::Path) -> PathBuf {
+    #[cfg(not(windows))]
+    if let Ok(real) = fs::canonicalize(path) {
+        return real;
+    }
+    path.to_path_buf()
 }
 
 /// Every value of `key` in a text VDF/ACF document (flat search, unescaped).
@@ -88,11 +113,11 @@ pub fn scan() -> Vec<ScannedGame> {
 
 /// The games in every library of the Steam installed at `root`.
 pub fn scan_from(root: &std::path::Path) -> Vec<ScannedGame> {
-    let root = root.to_path_buf();
+    let root = real_path(root);
     let mut libraries = vec![root.clone()];
     if let Ok(contents) = fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf")) {
         for path in vdf_values(&contents, "path") {
-            let path = PathBuf::from(path);
+            let path = real_path(std::path::Path::new(&path));
             if !libraries
                 .iter()
                 .any(|known| super::normalize_dir(known) == super::normalize_dir(&path))
@@ -165,5 +190,46 @@ mod tests {
         assert_eq!(vdf_value(acf, "installdir").as_deref(), Some("Steamworks Shared"));
         assert!(is_non_game("1493710", "Proton Experimental"));
         assert!(!is_non_game("1817070", "Marvel's Spider-Man Remastered"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linux_libraries_count_once_with_links_resolved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real_home = tmp.path().join("var/home/u");
+        let steam = real_home.join(".local/share/Steam");
+        let other = tmp.path().join("run/media/u/Games/SteamLibrary");
+        fs::create_dir_all(steam.join("steamapps")).unwrap();
+        fs::create_dir_all(other.join("steamapps")).unwrap();
+        // /home -> /var/home, as on Bazzite and Silverblue.
+        std::os::unix::fs::symlink(tmp.path().join("var/home"), tmp.path().join("home")).unwrap();
+        let linked = tmp.path().join("home/u/.local/share/Steam");
+        let manifest = |dir: &std::path::Path, appid: &str, name: &str, folder: &str| {
+            fs::create_dir_all(dir.join("steamapps/common").join(folder)).unwrap();
+            let acf = format!(
+                "\"AppState\"\n{{\n\t\"appid\"\t\t\"{appid}\"\n\t\"name\"\t\t\"{name}\"\n\t\"installdir\"\t\t\"{folder}\"\n}}\n"
+            );
+            fs::write(dir.join(format!("steamapps/appmanifest_{appid}.acf")), acf).unwrap();
+        };
+        manifest(&steam, "2713000", "Resonance: A Plague Tale Legacy", "Resonance A Plague Tale Legacy");
+        manifest(&steam, "4628710", "Proton 11.0", "Proton 11.0");
+        manifest(&steam, "4183110", "Steam Linux Runtime 4.0", "SteamLinuxRuntime_4");
+        manifest(&steam, "228980", "Steamworks Common Redistributables", "Steamworks Shared");
+        manifest(&other, "2223840", "Other Game", "Other Game");
+        let vdf = format!(
+            "\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n\t\"1\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n\t\"2\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n\t\"3\"\n\t{{\n\t\t\"path\"\t\t\"/run/media/nobody/Unmounted\"\n\t}}\n}}\n",
+            steam.display(),
+            linked.display(),
+            other.display()
+        );
+        fs::write(steam.join("steamapps/libraryfolders.vdf"), vdf).unwrap();
+
+        // Found through the link, as `~/.steam/root` would be.
+        let mut games = scan_from(&linked);
+        games.sort_by(|a, b| a.store_id.cmp(&b.store_id));
+        let found: Vec<(&str, &str)> = games.iter().map(|g| (g.store_id.as_str(), g.name.as_str())).collect();
+        assert_eq!(found, vec![("2223840", "Other Game"), ("2713000", "Resonance: A Plague Tale Legacy")]);
+        let real_steam = fs::canonicalize(&steam).unwrap();
+        assert_eq!(games[1].install_dir, real_steam.join("steamapps/common/Resonance A Plague Tale Legacy"));
     }
 }
