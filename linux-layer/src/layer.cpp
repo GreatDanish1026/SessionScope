@@ -12,9 +12,11 @@
 // layer can be checked without the app.
 //
 // It also reads the overlay's settings and figures from SessionScope
-// (/dev/shm/sessionscope-overlay-<pid>, overlay-hook/src/shared.h) and logs
-// them with the summary. No drawing yet: the layer never changes what the
-// game submits and passes every call straight on.
+// (/dev/shm/sessionscope-overlay-<pid>, overlay-hook/src/shared.h), logs
+// them with the summary, and while the overlay is shown draws it into each
+// presented image (render.cpp; for now a plain rectangle). Otherwise the
+// layer passes every call straight on; the one change it makes is asking for
+// swapchain images that can be drawn into.
 
 #include <vulkan/vk_layer.h>
 #include <vulkan/vulkan.h>
@@ -37,6 +39,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "log.h"
+#include "render.h"
 #include "shm.h"
 #include "../../overlay-hook/src/shared.h"
 
@@ -95,7 +99,9 @@ void copy_str(char* dst, size_t cap, const std::string& s) {
 int g_log = -1;
 std::once_flag g_log_once;
 
-void log_line(const char* fmt, ...) {
+}  // namespace
+
+void ss::log_line(const char* fmt, ...) {
     std::call_once(g_log_once, [] {
         std::string dir = env("XDG_STATE_HOME");
         if (dir.empty()) dir = env("HOME") + "/.local/state";
@@ -121,6 +127,10 @@ void log_line(const char* fmt, ...) {
     ssize_t w = write(g_log, line, size_t(n));
     (void)w;
 }
+
+namespace {
+
+using ss::log_line;
 
 // ---------------------------------------------------------------- shared memory
 
@@ -267,6 +277,47 @@ void overlay_tick(uint64_t t) {
     }
 }
 
+int64_t wall_ms() {
+    timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    return int64_t(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
+}
+
+// What to draw: shown while SessionScope says so and keeps the figures fresh
+// (a stopped or hung app leaves no stale overlay behind).
+ss::Panel overlay_panel() {
+    auto& o = g_overlay;
+    ss::Panel p;
+    // Development: SESSIONSCOPE_OVERLAY_TEST=1 draws without SessionScope, =blink
+    // switches it on and off every second.
+    static const std::string test = env("SESSIONSCOPE_OVERLAY_TEST");
+    if (test == "1" || test == "blink") {
+        p.visible = test == "1" || (now_ns() / 1000000000ull) % 2 == 0;
+        return p;
+    }
+    if (!o.block || !o.have_copy) return p;
+    p.visible = (o.copy.flags & shared::Visible) && wall_ms() - int64_t(o.copy.updated_ms) < 3000;
+    p.corner = o.copy.corner;
+    return p;
+}
+
+// Tells SessionScope what the layer does (the DLL's fields: state, frames drawn).
+void overlay_drawn(ss::DrawResult r) {
+    auto& o = g_overlay;
+    static bool failed_logged = false;
+    if (r == ss::DrawResult::Failed && !failed_logged) {
+        failed_logged = true;
+        log_line("overlay: drawing failed");
+    }
+    if (!o.block || r == ss::DrawResult::Skipped) return;
+    uint32_t state = r == ss::DrawResult::Drawn ? shared::Drawing : shared::Failed;
+    if (__atomic_load_n(&o.block->dll_state, __ATOMIC_RELAXED) != state) {
+        __atomic_store_n(&o.block->dll_state, state, __ATOMIC_RELEASE);
+        log_line("overlay: %s", state == shared::Drawing ? "drawing" : "could not draw");
+    }
+    if (r == ss::DrawResult::Drawn) __atomic_add_fetch(&o.block->dll_frames, 1u, __ATOMIC_RELEASE);
+}
+
 std::string fmt_value(float v, const char* unit, int decimals = 0) {
     if (std::isnan(v)) return "-";
     char buf[32];
@@ -285,10 +336,7 @@ void overlay_summary() {
     const auto& c = o.copy;
     using namespace shared;
     auto v = [&](int i) { return c.values[i]; };
-    timespec now;
-    clock_gettime(CLOCK_REALTIME, &now);
-    int64_t now_ms = int64_t(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
-    double age = double(now_ms - int64_t(c.updated_ms)) / 1000.0;
+    double age = double(wall_ms() - int64_t(c.updated_ms)) / 1000.0;
     log_line("overlay: %s, %s, corner %u size %u layout %u show %02x opacity %.2f | %s fps %s ms, 1%% low %s | "
              "GPU %s %s %s | CPU %s (core %s) %s | VRAM %s/%s RAM %s/%s | %u graph frames, last %s | "
              "limit \"%s\" | written %.1f s ago",
@@ -309,6 +357,7 @@ struct InstanceData {
     PFN_vkGetInstanceProcAddr gipa = nullptr;
     PFN_vkDestroyInstance destroy = nullptr;
     PFN_vkGetPhysicalDeviceProperties properties = nullptr;
+    PFN_vkGetPhysicalDeviceQueueFamilyProperties queue_families = nullptr;
     uint32_t api_version = 0;
     std::string app_name, engine_name;
 };
@@ -326,7 +375,10 @@ struct DeviceData {
     PFN_vkQueuePresentKHR present = nullptr;
     PFN_vkCreateSwapchainKHR create_swapchain = nullptr;
     PFN_vkDestroySwapchainKHR destroy_swapchain = nullptr;
+    PFN_vkGetDeviceQueue get_queue = nullptr;
+    PFN_vkGetDeviceQueue2 get_queue2 = nullptr;
     std::unordered_map<VkSwapchainKHR, SwapchainInfo> swapchains;
+    ss::Renderer* renderer = nullptr;  // draws the overlay; null if it can't on this device
 };
 
 std::mutex g_lock;
@@ -409,6 +461,8 @@ VKAPI_ATTR VkResult VKAPI_CALL ss_CreateInstance(const VkInstanceCreateInfo* inf
     d.gipa = gipa;
     d.destroy = reinterpret_cast<PFN_vkDestroyInstance>(gipa(*out, "vkDestroyInstance"));
     d.properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(gipa(*out, "vkGetPhysicalDeviceProperties"));
+    d.queue_families = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
+        gipa(*out, "vkGetPhysicalDeviceQueueFamilyProperties"));
     if (auto* ai = info->pApplicationInfo) {
         d.api_version = ai->apiVersion;
         if (ai->pApplicationName) d.app_name = ai->pApplicationName;
@@ -441,6 +495,12 @@ VKAPI_ATTR VkResult VKAPI_CALL ss_CreateDevice(VkPhysicalDevice gpu, const VkDev
     while (link && !(link->sType == VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO && link->function == VK_LAYER_LINK_INFO))
         link = static_cast<VkLayerDeviceCreateInfo*>(const_cast<void*>(link->pNext));
     if (!link) return VK_ERROR_INITIALIZATION_FAILED;
+    // The loader's callback that sets up dispatchable objects the layer makes (command buffers).
+    PFN_vkSetDeviceLoaderData set_data = nullptr;
+    for (auto* c = static_cast<const VkLayerDeviceCreateInfo*>(info->pNext); c;
+         c = static_cast<const VkLayerDeviceCreateInfo*>(c->pNext))
+        if (c->sType == VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO && c->function == VK_LOADER_DATA_CALLBACK)
+            set_data = c->u.pfnSetDeviceLoaderData;
     PFN_vkGetInstanceProcAddr gipa = link->u.pLayerInfo->pfnNextGetInstanceProcAddr;
     PFN_vkGetDeviceProcAddr gdpa = link->u.pLayerInfo->pfnNextGetDeviceProcAddr;
     link->u.pLayerInfo = link->u.pLayerInfo->pNext;
@@ -454,6 +514,8 @@ VKAPI_ATTR VkResult VKAPI_CALL ss_CreateDevice(VkPhysicalDevice gpu, const VkDev
     d.present = reinterpret_cast<PFN_vkQueuePresentKHR>(gdpa(*out, "vkQueuePresentKHR"));
     d.create_swapchain = reinterpret_cast<PFN_vkCreateSwapchainKHR>(gdpa(*out, "vkCreateSwapchainKHR"));
     d.destroy_swapchain = reinterpret_cast<PFN_vkDestroySwapchainKHR>(gdpa(*out, "vkDestroySwapchainKHR"));
+    d.get_queue = reinterpret_cast<PFN_vkGetDeviceQueue>(gdpa(*out, "vkGetDeviceQueue"));
+    d.get_queue2 = reinterpret_cast<PFN_vkGetDeviceQueue2>(gdpa(*out, "vkGetDeviceQueue2"));
 
     // The GPU's name, through the instance that owns it.
     {
@@ -464,6 +526,13 @@ VKAPI_ATTR VkResult VKAPI_CALL ss_CreateDevice(VkPhysicalDevice gpu, const VkDev
                 VkPhysicalDeviceProperties p;
                 props(gpu, &p);
                 log_line("device: %s, driver version 0x%x", p.deviceName, p.driverVersion);
+            }
+            if (auto qf = it->second.queue_families) {
+                uint32_t n = 0;
+                qf(gpu, &n, nullptr);
+                std::vector<VkQueueFamilyProperties> families(n);
+                qf(gpu, &n, families.data());
+                d.renderer = ss::renderer_create(*out, gdpa, set_data, std::move(families));
             }
         }
         g_devices[key(*out)] = d;
@@ -478,6 +547,7 @@ VKAPI_ATTR void VKAPI_CALL ss_DestroyDevice(VkDevice device, const VkAllocationC
         auto it = g_devices.find(key(device));
         if (it == g_devices.end()) return;
         destroy = it->second.destroy;
+        ss::renderer_destroy(it->second.renderer);
         g_devices.erase(it);
         if (g_stats.window_start) summarize(now_ns());
     }
@@ -493,7 +563,11 @@ VKAPI_ATTR VkResult VKAPI_CALL ss_CreateSwapchainKHR(VkDevice device, const VkSw
         std::lock_guard<std::mutex> g(g_lock);
         create = g_devices[key(device)].create_swapchain;
     }
-    VkResult r = create(device, info, alloc, out);
+    // The overlay draws into the images: they must be usable as colour attachments
+    // (every surface supports that usage).
+    VkSwapchainCreateInfoKHR ci = *info;
+    ci.imageUsage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    VkResult r = create(device, &ci, alloc, out);
     if (r != VK_SUCCESS) return r;
     std::call_once(g_shm_once, open_shm);
     std::lock_guard<std::mutex> g(g_lock);
@@ -503,7 +577,9 @@ VKAPI_ATTR VkResult VKAPI_CALL ss_CreateSwapchainKHR(VkDevice device, const VkSw
     s.height = info->imageExtent.height;
     s.format = info->imageFormat;
     s.mode = info->presentMode;
-    g_devices[key(device)].swapchains[*out] = s;
+    DeviceData& dd = g_devices[key(device)];
+    dd.swapchains[*out] = s;
+    ss::renderer_swapchain_created(dd.renderer, *out, ci);
     log_line("swapchain %u: %ux%u, format %d, colour space %d, present mode %d, %u images", s.id, s.width, s.height,
              int(s.format), int(info->imageColorSpace), int(s.mode), info->minImageCount);
     if (g_shm) {
@@ -524,12 +600,15 @@ VKAPI_ATTR void VKAPI_CALL ss_DestroySwapchainKHR(VkDevice device, VkSwapchainKH
         auto& d = g_devices[key(device)];
         destroy = d.destroy_swapchain;
         d.swapchains.erase(swapchain);
+        ss::renderer_swapchain_destroyed(d.renderer, swapchain);
     }
     destroy(device, swapchain, alloc);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL ss_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* info) {
     PFN_vkQueuePresentKHR present;
+    VkPresentInfoKHR changed;
+    VkSemaphore wait = VK_NULL_HANDLE;
     {
         std::lock_guard<std::mutex> g(g_lock);
         auto& d = g_devices[key(queue)];
@@ -540,8 +619,37 @@ VKAPI_ATTR VkResult VKAPI_CALL ss_QueuePresentKHR(VkQueue queue, const VkPresent
             if (it != d.swapchains.end()) id = it->second.id;
         }
         on_present(id);
+        // The overlay, drawn into the presented image; the present then waits on that.
+        ss::DrawResult drawn = ss::renderer_draw(d.renderer, queue, *info, overlay_panel(), &wait);
+        overlay_drawn(drawn);
     }
-    return present(queue, info);
+    if (wait == VK_NULL_HANDLE) return present(queue, info);
+    changed = *info;
+    changed.waitSemaphoreCount = 1;
+    changed.pWaitSemaphores = &wait;
+    return present(queue, &changed);
+}
+
+VKAPI_ATTR void VKAPI_CALL ss_GetDeviceQueue(VkDevice device, uint32_t family, uint32_t index, VkQueue* queue) {
+    PFN_vkGetDeviceQueue get;
+    {
+        std::lock_guard<std::mutex> g(g_lock);
+        get = g_devices[key(device)].get_queue;
+    }
+    get(device, family, index, queue);
+    std::lock_guard<std::mutex> g(g_lock);
+    if (*queue) ss::renderer_queue(g_devices[key(device)].renderer, *queue, family);
+}
+
+VKAPI_ATTR void VKAPI_CALL ss_GetDeviceQueue2(VkDevice device, const VkDeviceQueueInfo2* info, VkQueue* queue) {
+    PFN_vkGetDeviceQueue2 get;
+    {
+        std::lock_guard<std::mutex> g(g_lock);
+        get = g_devices[key(device)].get_queue2;
+    }
+    get(device, info, queue);
+    std::lock_guard<std::mutex> g(g_lock);
+    if (*queue) ss::renderer_queue(g_devices[key(device)].renderer, *queue, info->queueFamilyIndex);
 }
 
 // ---------------------------------------------------------------- proc addr
@@ -563,6 +671,8 @@ PFN_vkVoidFunction device_hook(const char* name) {
     HOOK(CreateSwapchainKHR);
     HOOK(DestroySwapchainKHR);
     HOOK(QueuePresentKHR);
+    HOOK(GetDeviceQueue);
+    HOOK(GetDeviceQueue2);
     return nullptr;
 }
 

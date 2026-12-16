@@ -9,7 +9,7 @@
 
 CXX      ?= g++
 CXXFLAGS ?= -O2 -g
-CXXFLAGS += -std=c++17 -Wall -Wextra -fPIC -fvisibility=hidden
+CXXFLAGS += -std=c++17 -Wall -Wextra -Wno-missing-field-initializers -fPIC -fvisibility=hidden
 LDFLAGS  += -static-libstdc++ -static-libgcc
 
 PREFIX   ?= $(HOME)/.local/share/sessionscope
@@ -17,9 +17,11 @@ LAYERDIR ?= $(HOME)/.local/share/vulkan/implicit_layer.d
 
 all: build/libSessionScopeLayer.so build/sessionscope-frames
 
-build/libSessionScopeLayer.so: src/layer.cpp src/shm.h src/exports.map ../overlay-hook/src/shared.h
+LAYER_SRC = src/layer.cpp src/render.cpp
+
+build/libSessionScopeLayer.so: $(LAYER_SRC) src/render.h src/log.h src/shm.h src/exports.map ../overlay-hook/src/shared.h
 	@mkdir -p build
-	$(CXX) $(CXXFLAGS) -shared -Wl,--no-undefined -Wl,-z,defs -Wl,--exclude-libs,ALL -Wl,--version-script=src/exports.map -Wl,-Bsymbolic -o $@ src/layer.cpp $(LDFLAGS) -lpthread -lrt
+	$(CXX) $(CXXFLAGS) -shared -Wl,--no-undefined -Wl,-z,defs -Wl,--exclude-libs,ALL -Wl,--version-script=src/exports.map -Wl,-Bsymbolic -o $@ $(LAYER_SRC) $(LDFLAGS) -lpthread -lrt
 
 build/sessionscope-frames: src/frames.cpp src/shm.h
 	@mkdir -p build

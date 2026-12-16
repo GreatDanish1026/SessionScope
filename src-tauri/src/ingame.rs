@@ -444,6 +444,8 @@ mod tests {
         let shared = Shared::create(pid, &std::env::temp_dir()).unwrap();
         let start = std::time::Instant::now();
         let mut last = DllStatus::default();
+        let mut drawn_while_hidden = 0;
+        let mut last_visible = None;
         while start.elapsed().as_secs() < secs {
             let t = start.elapsed().as_secs_f64();
             let mut sys = SystemReading { cpu_pct: Some(20.0 + t), cpu_max_core_pct: Some(55.0), cpu_temp_c: Some(61.5), ram_used_mb: Some(9300.0), ram_total_mb: Some(30_900.0), ..Default::default() };
@@ -457,13 +459,20 @@ mod tests {
             let figures = Figures { visible: (t as u64 / 10) % 2 == 0, fps: Some(160.0 + t), frame_ms: Some(1000.0 / (160.0 + t)), frames, ui_scale: 1.0, screen_height: 0 };
             shared.write(&game, &OverlaySettings::default(), &figures, crate::games::now_ms());
             let status = shared.status();
-            if status != last {
-                println!("{:5.1} s: layer state {} api {} frames {}", t, status.state, status.api, status.frames);
-                last = status;
+            if (status.state, status.api) != (last.state, last.api) || last_visible != Some(figures.visible) {
+                println!("{:5.1} s: overlay {}, layer state {} api {}, {} frames drawn", t, if figures.visible { "shown" } else { "hidden" }, status.state, status.api, status.frames);
             }
+            // Hidden since the last check too: the layer draws nothing (a frame or two in flight may still count).
+            if last_visible == Some(false) && !figures.visible && status.frames > last.frames {
+                drawn_while_hidden += status.frames - last.frames;
+            }
+            last = status;
+            last_visible = Some(figures.visible);
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        assert_eq!(last.state, 1, "the layer opened the block");
+        println!("{:5.1} s: {} frames drawn, {} of them while hidden", start.elapsed().as_secs_f64(), last.frames, drawn_while_hidden);
+        assert!(last.state == 1 || last.state == 3, "the layer opened the block (1) or draws (3), state {}", last.state);
         assert_eq!(last.api, 1, "Vulkan");
+        assert!(drawn_while_hidden <= 2, "the layer stopped drawing while hidden");
     }
 }
