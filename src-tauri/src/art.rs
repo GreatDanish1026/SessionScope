@@ -10,6 +10,10 @@
 //!    (`storesearch`) to find the Steam app id. Only game names and app ids
 //!    are sent; each game is looked up once and the result is kept.
 //! Games with no match get a generated tile in the UI.
+//!
+//! Covers come from the store first when downloads are allowed: Steam's cache
+//! keeps only the 300x450 capsule (always on Linux), the store also has it at
+//! 600x900 (`_2x`). Covers saved before that are upgraded once.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
@@ -24,6 +28,8 @@ use crate::applog::AppLog;
 use crate::{db, games, library};
 
 const CDN: &str = "https://shared.fastly.steamstatic.com/store_item_assets/";
+/// Setting: covers saved before 600x900 ones were preferred have been upgraded.
+const COVERS_2X_DONE: &str = "art_covers_2x";
 /// A failed lookup is tried again after this long (network down, new store page).
 const RETRY_AFTER_MS: i64 = 7 * 24 * 3600 * 1000;
 
@@ -48,7 +54,7 @@ impl Kind {
     /// File names Steam uses in its cache, best first.
     fn steam_cache_names(self) -> &'static [&'static str] {
         match self {
-            Kind::Cover => &["library_600x900.jpg", "library_capsule.jpg"],
+            Kind::Cover => &["library_600x900_2x.jpg", "library_600x900.jpg", "library_capsule.jpg"],
             Kind::Hero => &["library_hero.jpg"],
             Kind::Logo => &["logo.png"],
         }
@@ -57,18 +63,18 @@ impl Kind {
     /// Keys in the store API's asset list, best first.
     fn asset_keys(self) -> &'static [&'static str] {
         match self {
-            Kind::Cover => &["library_capsule", "library_capsule_2x"],
+            Kind::Cover => &["library_capsule_2x", "library_capsule"],
             Kind::Hero => &["library_hero"],
             Kind::Logo => &["library_logo"],
         }
     }
 
-    /// Pre-2024 games: fixed CDN paths.
-    fn legacy_cdn_name(self) -> &'static str {
+    /// Pre-2024 games: fixed CDN paths, best first.
+    fn legacy_cdn_names(self) -> &'static [&'static str] {
         match self {
-            Kind::Cover => "library_600x900.jpg",
-            Kind::Hero => "library_hero.jpg",
-            Kind::Logo => "logo.png",
+            Kind::Cover => &["library_600x900_2x.jpg", "library_600x900.jpg"],
+            Kind::Hero => &["library_hero.jpg"],
+            Kind::Logo => &["logo.png"],
         }
     }
 }
@@ -103,6 +109,7 @@ pub fn init(app: &AppHandle, db_path: PathBuf, data_dir: PathBuf, log: AppLog) {
             if found > 0 {
                 log.line(format!("Artwork: found art for {found} game(s)"));
             }
+            upgrade_covers(&conn, &art_dir, &log, &app);
         }
     });
 }
@@ -169,14 +176,20 @@ fn run_pass(conn: &Connection, art_dir: &Path, log: &AppLog, app: &AppHandle) ->
         let dir = art_dir.join(game.id.to_string());
         let mut paths: [Option<PathBuf>; 3] = [None, None, None];
         if let Some(appid) = appid {
-            for (i, kind) in Kind::ALL.into_iter().enumerate() {
-                paths[i] = steam_cache.as_deref().and_then(|c| copy_from_cache(c, appid, kind, &dir));
+            let assets = if allow_network { client.assets(appid) } else { None };
+            // The 600x900 cover from the store first; the cache has 300x450.
+            if allow_network {
+                paths[0] = client.download(appid, Kind::Cover, assets.as_ref(), &dir, true);
             }
-            if allow_network && paths.iter().any(Option::is_none) {
-                let assets = client.assets(appid);
+            for (i, kind) in Kind::ALL.into_iter().enumerate() {
+                if paths[i].is_none() {
+                    paths[i] = steam_cache.as_deref().and_then(|c| copy_from_cache(c, appid, kind, &dir));
+                }
+            }
+            if allow_network {
                 for (i, kind) in Kind::ALL.into_iter().enumerate() {
                     if paths[i].is_none() {
-                        paths[i] = client.download(appid, kind, assets.as_ref(), &dir);
+                        paths[i] = client.download(appid, kind, assets.as_ref(), &dir, false);
                     }
                 }
             }
@@ -202,6 +215,38 @@ fn run_pass(conn: &Connection, art_dir: &Path, log: &AppLog, app: &AppHandle) ->
         }
     }
     found
+}
+
+/// Once, when downloads are allowed: covers found before 600x900 ones were
+/// preferred are replaced by the store's 600x900 cover where it has one.
+fn upgrade_covers(conn: &Connection, art_dir: &Path, log: &AppLog, app: &AppHandle) {
+    if !crate::shell::load_settings(conn).fetch_art || games::get_setting::<bool>(conn, COVERS_2X_DONE) == Some(true) {
+        return;
+    }
+    let pending: Vec<(i64, i64)> = conn
+        .prepare("SELECT id, steam_appid FROM games WHERE cover_path IS NOT NULL AND steam_appid IS NOT NULL")
+        .and_then(|mut stmt| stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+        .unwrap_or_default();
+    let client = Client::new();
+    let mut upgraded = 0;
+    for (id, appid) in pending {
+        let assets = client.assets(appid);
+        let Some(path) = client.download(appid, Kind::Cover, assets.as_ref(), &art_dir.join(id.to_string()), true)
+        else {
+            continue;
+        };
+        // art_checked_at is the UI's art version: a new one loads the new file.
+        let saved = conn.execute(
+            "UPDATE games SET cover_path = ?1, art_checked_at = ?2 WHERE id = ?3",
+            params![path.display().to_string(), games::now_ms(), id],
+        );
+        if saved.is_ok() {
+            upgraded += 1;
+            let _ = app.emit("art-changed", id);
+        }
+    }
+    log.line(format!("Artwork: {upgraded} cover(s) replaced by 600x900 ones"));
+    let _ = games::set_setting(conn, COVERS_2X_DONE, &true);
 }
 
 /// Finds `kind` for `appid` in Steam's cache (flat or one hashed folder deep).
@@ -311,17 +356,21 @@ impl Client {
         Some(json["response"]["store_items"][0]["assets"].clone()).filter(|a| a.is_object())
     }
 
-    fn download(&self, appid: i64, kind: Kind, assets: Option<&Value>, dest_dir: &Path) -> Option<PathBuf> {
+    /// `hires_only`: only the 600x900 (`_2x`) files.
+    fn download(&self, appid: i64, kind: Kind, assets: Option<&Value>, dest_dir: &Path, hires_only: bool) -> Option<PathBuf> {
+        let wanted = |name: &str| !hires_only || name.contains("_2x");
         let mut urls = Vec::new();
         if let Some(assets) = assets {
             let format = assets["asset_url_format"].as_str().unwrap_or("");
-            for key in kind.asset_keys() {
+            for key in kind.asset_keys().iter().filter(|k| wanted(k)) {
                 if let Some(file) = assets[*key].as_str() {
                     urls.push(format!("{CDN}{}", format.replace("${FILENAME}", file)));
                 }
             }
         }
-        urls.push(format!("{CDN}steam/apps/{appid}/{}", kind.legacy_cdn_name()));
+        for name in kind.legacy_cdn_names().iter().filter(|n| wanted(n)) {
+            urls.push(format!("{CDN}steam/apps/{appid}/{name}"));
+        }
         for url in urls {
             let Ok(response) = self.agent.get(&url).call() else { continue };
             let Ok(bytes) = response.into_body().with_config().limit(8 << 20).read_to_vec() else { continue };
