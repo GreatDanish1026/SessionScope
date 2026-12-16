@@ -14,3 +14,4 @@ pub mod pccheck;
 pub mod window;
 pub mod ingame;
 pub mod sensors;
+pub mod capture;

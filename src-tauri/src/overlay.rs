@@ -427,7 +427,7 @@ fn tick_in_game(
 }
 
 fn create(app: &AppHandle) {
-    if app.get_webview_window(LABEL).is_some() {
+    if !win::OVERLAY_WINDOW || app.get_webview_window(LABEL).is_some() {
         return;
     }
     let built = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))

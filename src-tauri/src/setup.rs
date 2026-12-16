@@ -63,6 +63,9 @@ fn product_version(info: &FileInfo) -> Option<String> {
 }
 
 /// What a loaded module is, if it is part of the game's setup.
+/// Setup item name of lsfg-vk (see `classify`).
+pub const LSFG_VK: &str = "lsfg-vk frame generation";
+
 /// `outside_windows`: the DLL is not under the Windows folder.
 pub fn classify(path: &Path, info: Option<&FileInfo>, outside_windows: bool) -> Option<Item> {
     // Split by hand: Windows paths stay Windows paths on Linux (Proton).
@@ -89,6 +92,9 @@ pub fn classify(path: &Path, info: Option<&FileInfo>, outside_windows: bool) -> 
         "amd_fidelityfx_framegeneration_dx12.dll" => return item("FSR Frame Generation", fv()),
         "amd_fidelityfx_dx12.dll" | "amd_fidelityfx_vk.dll" => return item("FidelityFX", fv()),
         "ue4ss.dll" => return item("UE4SS", pv()),
+        // Lossless Scaling's frame generation as a Vulkan layer (Linux). It sits
+        // above SessionScope's layer: its generated frames count as presents.
+        "liblsfg-vk.so" => return item(LSFG_VK, None),
         _ => {}
     }
     if file.starts_with("ffx_fsr2_api") {
@@ -205,6 +211,8 @@ mod tests {
         assert_eq!(classify(&game.join("DyingLightDLSS.addon64"), None, true).unwrap().label(), "ReShade add-on DyingLightDLSS");
         assert_eq!(classify(&game.join("ReShade.asi"), Some(&reshade), true).unwrap().name, "ReShade");
         assert_eq!(classify(&game.join("ResonanceTweaks.asi"), None, true).unwrap().name, "ASI mod ResonanceTweaks");
+        let lsfg = Path::new("/home/u/.local/lib/liblsfg-vk.so");
+        assert_eq!(classify(lsfg, None, true).unwrap().name, LSFG_VK);
         let reframework = info("REFramework", "REFramework", "1.5.9.1");
         assert_eq!(classify(&game.join("dinput8.dll"), Some(&reframework), true).unwrap().name, "REFramework");
         // Windows' own dxgi.dll is not a mod, and unknown DLLs are left out.

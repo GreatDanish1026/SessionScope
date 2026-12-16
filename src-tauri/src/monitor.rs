@@ -20,7 +20,6 @@ use crate::framestats::{SecondSample, SessionFrames};
 use crate::games;
 use crate::library;
 use crate::matcher::Matcher;
-use crate::presentmon;
 use crate::setup;
 use crate::procs;
 use crate::telemetry::{self, HwSample, ProcessReading, SystemReading, Telemetry};
@@ -265,8 +264,8 @@ impl Worker {
         if recovered > 0 {
             self.log.line(format!("Marked {recovered} unfinished session(s) as interrupted"));
         }
-        let presentmon = match presentmon::verified_path(&self.app) {
-            Ok(path) => Some(path),
+        let capture_source = match crate::capture::source(&self.app) {
+            Ok(source) => Some(source),
             Err(e) => {
                 self.log.line(format!("Frame capture disabled: {e}"));
                 None
@@ -359,13 +358,13 @@ impl Worker {
                 let cap = captures
                     .entry(game.game_id)
                     .or_insert_with(|| GameCapture::new(game.started_at));
-                if let Some(pm) = &presentmon {
+                if let Some(source) = &capture_source {
                     let exes: BTreeSet<String> = observations
                         .iter()
                         .filter(|o| o.game_id == game.game_id)
                         .map(|o| o.exe.clone())
                         .collect();
-                    self.refresh_capture(pm, game.game_id, cap, &exes);
+                    self.refresh_capture(source, game.game_id, cap, &exes);
                 }
                 if let Some(system) = &system {
                     let process = telemetry.process(game.pid);
@@ -403,6 +402,9 @@ impl Worker {
                                     "  Setup: {}",
                                     if list.is_empty() { "no upscaler or mod DLLs".to_string() } else { list.join(", ") }
                                 ));
+                                if items.iter().any(|i| i.name == setup::LSFG_VK) {
+                                    self.log.line("  lsfg-vk is loaded: its generated frames count as presents");
+                                }
                                 cap.setup_logged = Some(items);
                             }
                         }
@@ -481,7 +483,7 @@ impl Worker {
 
     /// (Re)starts PresentMon when there is none, when the game spawned a new
     /// exe (launcher -> game), or after PresentMon exited (with back-off).
-    fn refresh_capture(&self, presentmon: &std::path::Path, game_id: i64, cap: &mut GameCapture, exes: &BTreeSet<String>) {
+    fn refresh_capture(&self, source: &crate::capture::Source, game_id: i64, cap: &mut GameCapture, exes: &BTreeSet<String>) {
         if exes.is_empty() {
             return;
         }
@@ -503,7 +505,7 @@ impl Worker {
             cap.exes.extend(exes.iter().cloned());
             let names: Vec<String> = cap.exes.iter().cloned().collect();
             match Capture::start(
-                presentmon,
+                source,
                 &format!("SessionScope-{game_id}"),
                 &names,
                 cap.frames.clone(),

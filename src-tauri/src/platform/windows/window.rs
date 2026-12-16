@@ -2,6 +2,9 @@
 //! window and its monitor.
 
 use tauri::WebviewWindow;
+
+/// The overlay is a click-through window over the game.
+pub const OVERLAY_WINDOW: bool = true;
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows_sys::Win32::UI::WindowsAndMessaging::{

@@ -4,6 +4,10 @@
 
 use tauri::WebviewWindow;
 
+/// No overlay window: Wayland does not let one float over a game (and GTK
+/// panics making an unrealised window click-through).
+pub const OVERLAY_WINDOW: bool = false;
+
 pub fn foreground() -> Option<(isize, u32)> {
     None
 }

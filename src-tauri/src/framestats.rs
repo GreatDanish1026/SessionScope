@@ -540,6 +540,16 @@ impl SessionFrames {
         self.offset_ms = None;
     }
 
+    /// A stream whose frame times are on a clock that maps to wall time by a
+    /// known offset (the Vulkan layer's CLOCK_MONOTONIC): no anchoring on the
+    /// first frame, which would shift the stream by how late it was read.
+    #[cfg_attr(windows, allow(dead_code))] // Linux's layer reader only
+    pub fn new_stream_with_offset(&mut self, offset_ms: f64) {
+        self.offset_ms = Some(offset_ms);
+        self.timing.streams += 1;
+        self.timing.last_wall_ms = None;
+    }
+
     /// `wall_ms`: when the row arrived. The first row of a stream anchors
     /// PresentMon's clock to wall time; later rows use their own timestamps.
     pub fn push(&mut self, frame: Frame, wall_ms: i64) {
