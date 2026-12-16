@@ -55,6 +55,15 @@ const FRAME_SIZE: usize = 16;
 pub struct Source;
 
 pub fn source(_app: &tauri::AppHandle) -> Result<Source, String> {
+    if layer_installed() {
+        Ok(Source)
+    } else {
+        Err("the SessionScope Vulkan layer is not installed".into())
+    }
+}
+
+/// The layer's manifest is where the Vulkan loader looks for implicit layers.
+pub fn layer_installed() -> bool {
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Some(data) = std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()) {
         dirs.push(PathBuf::from(data));
@@ -62,12 +71,7 @@ pub fn source(_app: &tauri::AppHandle) -> Result<Source, String> {
         dirs.push(Path::new(&home).join(".local/share"));
     }
     dirs.extend(["/usr/local/share", "/usr/share", "/etc"].map(PathBuf::from));
-    let installed = dirs.iter().any(|d| d.join("vulkan/implicit_layer.d/sessionscope_layer.json").is_file());
-    if installed {
-        Ok(Source)
-    } else {
-        Err("the SessionScope Vulkan layer is not installed".into())
-    }
+    dirs.iter().any(|d| d.join("vulkan/implicit_layer.d/sessionscope_layer.json").is_file())
 }
 
 /// CLOCK_MONOTONIC in ns: the layer's clock.

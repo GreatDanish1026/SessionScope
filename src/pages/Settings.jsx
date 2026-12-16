@@ -98,7 +98,9 @@ export function CaptureRights({ settings, onChanged, title = "Frame capture" }) 
       <Row
         title={title}
         detail={
-          rights === "elevated"
+          rights === "vulkan-layer"
+            ? "SessionScope's Vulkan layer records frames in games started with SESSIONSCOPE_LAYER=1 %command% in their Steam launch options."
+            : rights === "elevated"
             ? "Running as administrator: PresentMon can record frames."
             : "Your account is in Performance Log Users: frames are recorded without administrator rights or prompts."
         }
@@ -245,8 +247,8 @@ export function CpuTemperature() {
                 {Math.round(status.tempC)} °C
               </span>
             )}
-            {status.setUp && button("Remove", removeCpuTemp, false)}
-            {(!status.setUp || status.outdated || status.helper === "module-missing") &&
+            {status.needsSetup && status.setUp && button("Remove", removeCpuTemp, false)}
+            {status.needsSetup && (!status.setUp || status.outdated || status.helper === "module-missing") &&
               button(status.setUp ? "Set up again" : "Set up", setupCpuTemp, true)}
           </div>
         )}

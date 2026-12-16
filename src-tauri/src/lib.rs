@@ -546,6 +546,8 @@ struct CpuTempStatus {
     set_up: bool,
     /// The helper in Program Files is older than this app (setup again).
     outdated: bool,
+    /// Windows: a helper to set up (and remove). Linux reads hwmon as is.
+    needs_setup: bool,
     /// ok | waiting | pawnio-missing | module-missing | unsupported | driver-error
     helper: &'static str,
     temp_c: Option<f64>,
@@ -566,7 +568,8 @@ async fn get_gpu_sources() -> Vec<telemetry::GpuSource> {
 #[tauri::command]
 fn get_cpu_temp_status() -> CpuTempStatus {
     use sensors::{Cpu, HelperStatus};
-    let installed = sensors::installed_version();
+    // Linux reads the kernel's sensors directly: nothing to install.
+    let installed = if cfg!(windows) { sensors::installed_version() } else { Some(sensors::PROTOCOL.to_string()) };
     let reading = sensors::Reader::new().read();
     CpuTempStatus {
         cpu: match sensors::detect_cpu() {
@@ -574,9 +577,10 @@ fn get_cpu_temp_status() -> CpuTempStatus {
             Cpu::Intel => "intel",
             Cpu::Other => "other",
         },
-        pawnio_installed: sensors::pawnio_installed(),
+        pawnio_installed: !cfg!(windows) || sensors::pawnio_installed(),
         set_up: installed.is_some(),
         outdated: installed.as_deref().is_some_and(|v| v != sensors::PROTOCOL.to_string()),
+        needs_setup: cfg!(windows),
         helper: match reading.as_ref().map(|r| r.status) {
             None => "waiting",
             Some(HelperStatus::Ok) => "ok",
@@ -995,6 +999,7 @@ pub fn run() {
                 log.line(e);
             }
             sensors::hold_app_mutex();
+            #[cfg(windows)]
             match sensors::installed_version() {
                 None => log.line("CPU temperature: not set up"),
                 Some(v) => match sensors::start_helper() {
@@ -1002,6 +1007,11 @@ pub fn run() {
                     Err(e) => log.line(format!("CPU temperature: {e}")),
                 },
             }
+            #[cfg(target_os = "linux")]
+            log.line(match crate::platform::sensors::source() {
+                Some(source) => format!("CPU temperature: {source}"),
+                None => "CPU temperature: no CPU sensor in hwmon".into(),
+            });
             app.manage(AppState { db: Mutex::new(conn), db_path, data_dir, log });
 
             shell::create_tray(app.handle(), settings)?;

@@ -331,7 +331,9 @@ function CaptureRow({ settings, onOpenSettings }) {
       title="Frame capture"
       warnLabel={settings.captureGroupPending ? "Sign-in needed" : "Setup needed"}
       detail={
-        rights === "elevated"
+        rights === "vulkan-layer"
+          ? "SessionScope's Vulkan layer is installed; games need SESSIONSCOPE_LAYER=1 in their launch options"
+          : rights === "elevated"
           ? "running as administrator"
           : rights === "perf-log-users"
             ? "allowed through Performance Log Users, no administrator rights needed"

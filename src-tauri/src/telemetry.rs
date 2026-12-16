@@ -166,7 +166,8 @@ impl Telemetry {
             .into_iter()
             .map(|g| format!("{} ({}, driver {})", g.name, g.source, g.driver.as_deref().unwrap_or("?")))
             .collect();
-        if !self.windows.has_counters() {
+        // Windows' GPU counters; Linux has none (NVML reads NVIDIA cards).
+        if cfg!(windows) && !self.windows.has_counters() {
             parts.push("GPU performance counters unavailable".into());
         }
         if parts.is_empty() {

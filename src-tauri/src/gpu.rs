@@ -228,6 +228,9 @@ mod tests {
         assert_eq!(per_pid.get(&20), Some(&30.0));
     }
 
+    /// Windows' adapter list and counters. Linux lists no adapters yet (DRM
+    /// sysfs comes with the amdgpu back end); NVML is tested in telemetry.
+    #[cfg(windows)]
     #[test]
     fn reads_this_machine() {
         let mut gpu = WinGpu::new();
