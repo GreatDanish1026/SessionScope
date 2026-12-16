@@ -64,6 +64,9 @@ pub struct IndexEntry {
     /// Games added by hand: the exact exe (normalized path) they run as.
     /// Matched by that file only, never by their folder.
     pub exact_exe: Option<String>,
+    /// Steam games: the app id, which Steam puts in the environment of
+    /// everything it starts for the game (`SteamAppId`; read on Linux).
+    pub steam_app_id: Option<String>,
 }
 
 pub const MANUAL_STORE: &str = "manual";
@@ -78,15 +81,19 @@ pub fn guess_game_name(exe: &Path) -> String {
         "bin", "bin64", "bin32", "binaries", "win64", "win32", "x64", "x86", "64", "32", "game", "release", "retail",
         "shipping", "build", "builds", "exe", "program", "app",
     ];
-    let mut dir = exe.parent();
-    while let Some(d) = dir {
-        let Some(name) = d.file_name().map(|n| n.to_string_lossy().to_string()) else { break };
-        if !GENERIC.contains(&name.to_lowercase().as_str()) {
-            return name;
+    // Split by hand: a Proton game's path is a Windows path on Linux too.
+    let text = exe.to_string_lossy();
+    let parts = crate::library::path_parts(&text);
+    let Some((file, dirs)) = parts.split_last() else { return "Game".into() };
+    for name in dirs.iter().rev() {
+        if name.ends_with(':') {
+            break; // drive root
         }
-        dir = d.parent();
+        if !GENERIC.contains(&name.to_lowercase().as_str()) {
+            return name.to_string();
+        }
     }
-    exe.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Game".into())
+    crate::library::split_ext(file).0.to_string()
 }
 
 /// Adds (or brings back) a game that runs as this exe; returns its id.
@@ -176,19 +183,30 @@ pub fn sync_library(conn: &mut Connection, scan: &ScanResult) -> Result<Vec<Inde
     }
     // Games no longer found keep their history but stop being matched.
     // Games added by hand are not in any store: they stay while their exe exists.
-    let manual: Vec<(i64, String)> = {
+    // The key is lower-case, which finds the file only where names ignore
+    // case (Windows); the paths remembered for the game keep their case.
+    let manual: Vec<(i64, String, Option<String>)> = {
         let mut stmt = tx
-            .prepare("SELECT id, store_id FROM games WHERE store = 'manual'")
+            .prepare(
+                "SELECT g.id, g.store_id,
+                        (SELECT group_concat(exe_path, '|') FROM game_executables e
+                         WHERE e.game_id = g.id AND e.exe_path IS NOT NULL)
+                 FROM games g WHERE g.store = 'manual'",
+            )
             .map_err(sql_err("Could not list games"))?;
         let rows = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .map_err(sql_err("Could not list games"))?
             .flatten()
             .collect();
         rows
     };
-    for (id, exe) in manual {
-        let present = Path::new(&exe).is_file();
+    for (id, exe, paths) in manual {
+        let present = Path::new(&exe).is_file()
+            || paths.iter().flat_map(|p| p.split('|')).any(|p| {
+                let p = Path::new(p);
+                crate::library::normalize_dir(p) == exe && p.is_file()
+            });
         tx.execute("UPDATE games SET installed = ?2 WHERE id = ?1", params![id, present as i64])
             .map_err(sql_err("Could not update game"))?;
         seen.insert(id);
@@ -241,7 +259,8 @@ pub fn load_index(conn: &Connection) -> Result<Vec<IndexEntry>, String> {
         .prepare(
             "SELECT g.id, g.name, g.install_dir, g.ignored,
                     (SELECT group_concat(exe_name, '|') FROM game_executables e WHERE e.game_id = g.id),
-                    CASE WHEN g.store = 'manual' THEN g.store_id END
+                    CASE WHEN g.store = 'manual' THEN g.store_id END,
+                    CASE WHEN g.store = 'steam' THEN g.store_id END
              FROM games g WHERE g.installed = 1 AND g.install_dir IS NOT NULL",
         )
         .map_err(sql_err("Could not load games"))?;
@@ -257,6 +276,7 @@ pub fn load_index(conn: &Connection) -> Result<Vec<IndexEntry>, String> {
                     .map(|s| s.split('|').map(str::to_string).collect())
                     .unwrap_or_default(),
                 exact_exe: r.get(5)?,
+                steam_app_id: r.get(6)?,
             })
         })
         .map_err(sql_err("Could not load games"))?;

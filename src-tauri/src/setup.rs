@@ -65,9 +65,16 @@ fn product_version(info: &FileInfo) -> Option<String> {
 /// What a loaded module is, if it is part of the game's setup.
 /// `outside_windows`: the DLL is not under the Windows folder.
 pub fn classify(path: &Path, info: Option<&FileInfo>, outside_windows: bool) -> Option<Item> {
-    let file = path.file_name()?.to_string_lossy().to_lowercase();
-    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    // Split by hand: Windows paths stay Windows paths on Linux (Proton).
+    let text = path.to_string_lossy();
+    let name = crate::library::file_name_any(&text);
+    if name.is_empty() {
+        return None;
+    }
+    let file = name.to_lowercase();
+    let (stem, ext) = crate::library::split_ext(name);
+    let stem = stem.to_string();
+    let ext = ext.to_lowercase();
     let item = |name: &str, version: Option<String>| Some(Item { name: name.to_string(), version });
     let fv = || info.and_then(file_version);
     let pv = || info.and_then(product_version);

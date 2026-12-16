@@ -9,6 +9,15 @@
 //!
 //! Games added by hand match their exact exe path first, and never by folder
 //! (an emulator's folder holds tools that are not the game).
+//!
+//! On Linux a process may also carry the `SteamAppId` it was started with.
+//! That is checked first: Proton games run as Wine processes whose image is
+//! Wine's loader and whose argv[0] is a Windows path (`S:\steamapps\...`),
+//! so neither their path nor their image name says which game they are.
+//! Everything Steam starts for the game inherits the id, so only a process
+//! that looks like the game counts: a Windows exe that is not part of Wine or
+//! Proton, or a native program inside the game's folder. Exe names may be
+//! full paths in either style; only their file name is used.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -50,6 +59,33 @@ const HELPER_PATTERNS: &[&str] = &[
     "presentmon",
 ];
 
+/// Lower-case names of the Wine and Proton processes that run beside a
+/// Proton game, with its `SteamAppId`.
+const WINE_PROCESSES: &[&str] = &[
+    "steam.exe", // Proton's stand-in for the Steam client
+    "services.exe",
+    "winedevice.exe",
+    "plugplay.exe",
+    "svchost.exe",
+    "explorer.exe",
+    "rpcss.exe",
+    "tabtip.exe",
+    "xalia.exe",
+    "conhost.exe",
+    "start.exe",
+    "rundll32.exe",
+    "regsvr32.exe",
+    "reg.exe",
+    "cmd.exe",
+    "wineboot.exe",
+    "winemenubuilder.exe",
+    "msiexec.exe",
+    "iexplore.exe",
+    "mscorsvw.exe",
+    "ngen.exe",
+    "nvngx_update.exe",
+];
+
 pub fn is_helper(exe: &str) -> bool {
     let lower = exe.to_lowercase();
     HELPER_PATTERNS.iter().any(|p| lower.contains(p))
@@ -63,6 +99,8 @@ pub struct Matcher {
     folders: Vec<(String, i64, bool)>,
     /// exe name (lower) -> game id, only for names unique to one game.
     unique_exes: HashMap<String, (i64, bool)>,
+    /// Steam app id -> (game id, ignored, normalized folder + '\\').
+    steam: HashMap<String, (i64, bool, String)>,
     names: HashMap<i64, String>,
 }
 
@@ -98,10 +136,19 @@ impl Matcher {
             .map(|(exe, owners)| (exe, owners[0]))
             .collect();
 
+        let steam = index
+            .iter()
+            .filter_map(|g| {
+                let folder = format!("{}\\", normalize_dir(Path::new(&g.install_dir)));
+                Some((g.steam_app_id.clone()?, (g.game_id, g.ignored, folder)))
+            })
+            .collect();
+
         Matcher {
             exact,
             folders,
             unique_exes,
+            steam,
             names: index.iter().map(|g| (g.game_id, g.name.clone())).collect(),
         }
     }
@@ -112,10 +159,18 @@ impl Matcher {
 
     /// The game this process belongs to; `None` for non-games, helpers and ignored games.
     pub fn match_process(&self, exe: &str, path: Option<&Path>) -> Option<i64> {
+        self.match_launched(exe, path, None)
+    }
+
+    /// As `match_process`, for a process started with this `SteamAppId`
+    /// (Linux). `path` is where the process's program really is, if known: for
+    /// a Wine process its exe, not Wine's loader.
+    pub fn match_launched(&self, exe: &str, path: Option<&Path>, steam_app_id: Option<&str>) -> Option<i64> {
+        let exe = crate::library::file_name_any(exe);
         if is_helper(exe) {
             return None;
         }
-        match self.lookup(exe, path) {
+        match self.lookup(exe, path, steam_app_id) {
             Some((id, false)) => Some(id),
             _ => None,
         }
@@ -123,10 +178,16 @@ impl Matcher {
 
     /// The process belongs to a game in the library, ignored ones included.
     pub fn is_known(&self, exe: &str, path: Option<&Path>) -> bool {
-        self.lookup(exe, path).is_some()
+        self.lookup(crate::library::file_name_any(exe), path, None).is_some()
     }
 
-    fn lookup(&self, exe: &str, path: Option<&Path>) -> Option<(i64, bool)> {
+    fn lookup(&self, exe: &str, path: Option<&Path>, steam_app_id: Option<&str>) -> Option<(i64, bool)> {
+        if let Some((id, ignored, folder)) = steam_app_id.and_then(|app| self.steam.get(app)) {
+            let lower = exe.to_lowercase();
+            let windows_exe = lower.ends_with(".exe") && !WINE_PROCESSES.contains(&lower.as_str());
+            let in_folder = path.is_some_and(|p| normalize_dir(p).starts_with(folder.as_str()));
+            return (windows_exe || in_folder).then_some((*id, *ignored));
+        }
         match path {
             Some(path) => {
                 let full = normalize_dir(path);
@@ -154,7 +215,22 @@ mod tests {
             ignored,
             exe_names: exes.iter().map(|s| s.to_string()).collect(),
             exact_exe: None,
+            steam_app_id: None,
         }
+    }
+
+    fn steam(id: i64, app: &str, dir: &str, exes: &[&str]) -> IndexEntry {
+        IndexEntry { steam_app_id: Some(app.into()), ..entry(id, dir, exes, false) }
+    }
+
+    /// A Linux library: two Steam games and a Heroic game.
+    fn linux_matcher() -> Matcher {
+        Matcher::new(&[
+            steam(1, "2825860", "/home/u/.local/share/Steam/steamapps/common/The Sinking City 2", &[]),
+            steam(2, "2713000", "/run/media/u/Games/SteamLibrary/steamapps/common/Resonance", &[]),
+            steam(3, "570", "/home/u/.local/share/Steam/steamapps/common/dota 2 beta", &[]),
+            entry(4, "/home/u/Games/Heroic/Hades", &["Hades.exe"], false),
+        ])
     }
 
     fn matcher() -> Matcher {
@@ -216,5 +292,55 @@ mod tests {
         let m = matcher();
         assert_eq!(m.match_process("titanfall2.exe", None), Some(2));
         assert_eq!(m.match_process("unknown.exe", None), None);
+    }
+
+    #[test]
+    fn proton_games_match_by_steam_app_id() {
+        let m = linux_matcher();
+        // What the layer saw: argv0 is a Windows path, the image is Wine's loader.
+        let argv0 = r"S:\steamapps\common\The Sinking City 2\PlayGround\Binaries\Win64\TheSinkingCity2.exe";
+        let loader = Path::new("/home/u/.local/share/Steam/compatibilitytools.d/GE/files/lib/wine/wine64-preloader");
+        assert_eq!(m.match_launched(argv0, None, Some("2825860")), Some(1));
+        assert_eq!(m.match_launched(argv0, Some(loader), Some("2825860")), Some(1));
+        assert_eq!(m.match_launched("TheSinkingCity2.exe", None, Some("2825860")), Some(1));
+        // The id wins over a name another game also uses.
+        assert_eq!(m.match_launched(r"C:\x\Hades.exe", None, Some("2713000")), Some(2));
+        // Steam's own helpers have no SteamAppId: matched as before, by name.
+        assert_eq!(m.match_launched(r"Z:\home\u\Games\Heroic\Hades\Hades.exe", None, None), Some(4));
+        assert_eq!(m.match_launched("Hades.exe", None, Some("0")), Some(4));
+    }
+
+    #[test]
+    fn wine_and_proton_processes_with_the_app_id_are_not_the_game() {
+        let m = linux_matcher();
+        for argv0 in [
+            r"C:\windows\system32\xalia.exe",
+            r"C:\Program Files (x86)\Steam\steam.exe",
+            r"C:\windows\system32\services.exe",
+            r"C:\windows\system32\winedevice.exe",
+            r"C:\windows\system32\explorer.exe",
+            "nvngx_update.exe",
+            r"S:\steamapps\common\The Sinking City 2\CrashReportClient.exe",
+            "wineserver",
+            "/home/u/.local/share/Steam/ubuntu12_32/reaper",
+            "pressure-vessel-wrap",
+            "python3",
+            "",
+        ] {
+            assert_eq!(m.match_launched(argv0, None, Some("2825860")), None, "{argv0}");
+        }
+    }
+
+    #[test]
+    fn native_steam_games_match_inside_their_folder() {
+        let m = linux_matcher();
+        let dir = "/home/u/.local/share/Steam/steamapps/common/dota 2 beta";
+        let game = format!("{dir}/game/bin/linuxsteamrt64/dota2");
+        assert_eq!(m.match_launched(&game, Some(Path::new(&game)), Some("570")), Some(3));
+        // Native helpers started for the game live outside its folder.
+        let reaper = "/home/u/.local/share/Steam/ubuntu12_32/reaper";
+        assert_eq!(m.match_launched(reaper, Some(Path::new(reaper)), Some("570")), None);
+        // The folder still matches without the id.
+        assert_eq!(m.match_launched(&game, Some(Path::new(&game)), None), Some(3));
     }
 }

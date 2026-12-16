@@ -105,11 +105,8 @@ pub fn parse_config(xml: &str) -> GameConfig {
         .filter(|n| !n.starts_with("ms-resource:"));
     let executables = attribute_values(xml, "Executable", "Name")
         .into_iter()
-        .filter_map(|name| {
-            Path::new(&name.replace('/', "\\"))
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-        })
+        .map(|name| super::file_name_any(&name).to_string())
+        .filter(|name| !name.is_empty())
         .collect();
     GameConfig {
         identity: attribute_values(xml, "Identity", "Name").into_iter().next(),

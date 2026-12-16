@@ -105,6 +105,27 @@ pub fn normalize_dir(path: &Path) -> String {
     text
 }
 
+/// The parts of a path written with either separator, empty ones and a
+/// `\\?\` prefix left out. Proton hands Linux processes Windows paths
+/// (`S:\steamapps\common\Game\Game.exe`), and `std::path` on Linux splits on
+/// `/` only.
+pub fn path_parts(path: &str) -> Vec<&str> {
+    path.split(['\\', '/']).filter(|p| !p.is_empty() && *p != "?").collect()
+}
+
+/// The file name of a path written with either separator ("" for none).
+pub fn file_name_any(path: &str) -> &str {
+    path.rsplit(['\\', '/']).find(|p| !p.is_empty()).unwrap_or("")
+}
+
+/// A file name's stem and extension, as `Path::file_stem` / `extension` split it.
+pub fn split_ext(file: &str) -> (&str, &str) {
+    match file.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, ext),
+        _ => (file, ""),
+    }
+}
+
 /// Strips trademark symbols and stray whitespace from store display names.
 pub fn clean_name(name: &str) -> String {
     name.replace(['™', '®', '©'], "")
@@ -200,6 +221,21 @@ mod tests {
             r"e:\non-steam games\assassin's creed unity"
         );
         assert_eq!(normalize_dir(Path::new(r"\\?\C:\Games\X\\")), r"c:\games\x");
+    }
+
+    #[test]
+    fn windows_and_linux_paths_split_on_any_platform() {
+        let argv0 = r"S:\steamapps\common\The Sinking City 2\PlayGround\Binaries\Win64\TheSinkingCity2.exe";
+        assert_eq!(file_name_any(argv0), "TheSinkingCity2.exe");
+        assert_eq!(file_name_any("/home/u/Games/x/x86_64/game.x86_64"), "game.x86_64");
+        assert_eq!(file_name_any("Game.exe"), "Game.exe");
+        assert_eq!(file_name_any(r"C:\Games\X\"), "X");
+        assert_eq!(file_name_any(""), "");
+        assert_eq!(path_parts(r"\\?\C:\Games/X\\y.exe"), vec!["C:", "Games", "X", "y.exe"]);
+        assert_eq!(split_ext("Game.Win64.exe"), ("Game.Win64", "exe"));
+        assert_eq!(split_ext("renodx-farcry4.addon64"), ("renodx-farcry4", "addon64"));
+        assert_eq!(split_ext(".hidden"), (".hidden", ""));
+        assert_eq!(split_ext("reaper"), ("reaper", ""));
     }
 
     #[test]
