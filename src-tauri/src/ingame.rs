@@ -304,6 +304,16 @@ pub fn prune_logs(dir: &Path, keep: usize, max_age: std::time::Duration) {
     }
 }
 
+/// Puts the overlay into the game: on Windows loads the DLL, on Linux checks
+/// that the Vulkan layer is in the game (it reads the shared block itself).
+pub fn load(app: &tauri::AppHandle, pid: u32) -> Result<(), String> {
+    match dll_path(app) {
+        Some(dll) => load_into(pid, &dll),
+        None if !cfg!(windows) => load_into(pid, Path::new("")),
+        None => Err(format!("{DLL_FILE} is missing from SessionScope's folder")),
+    }
+}
+
 pub fn dll_path(app: &tauri::AppHandle) -> Option<PathBuf> {
     use tauri::Manager;
     let mut list = Vec::new();
@@ -376,11 +386,12 @@ mod tests {
         assert_eq!(corner_index("nonsense"), 0);
     }
 
-    #[cfg(windows)]
     #[test]
     fn shared_block_round_trips_figures() {
         let dir = std::env::temp_dir();
-        let shared = Shared::create(4_000_000_001, &dir).unwrap();
+        // On Linux a block is for a live process (blocks of gone ones are swept): this one.
+        let pid = if cfg!(target_os = "linux") { std::process::id() } else { 4_000_000_001 };
+        let shared = Shared::create(pid, &dir).unwrap();
         let game = LiveSession { name: "Resident Evil 3".into(), low_1pct_fps: Some(41.0), ..Default::default() };
         let figures = Figures { visible: true, fps: Some(157.0), frame_ms: Some(6.4), frames: vec![6.4; 200], ui_scale: 3.0, screen_height: 2160 };
         shared.write(&game, &OverlaySettings::default(), &figures, 1_000);
@@ -393,5 +404,66 @@ mod tests {
         assert!(block.values[3].is_nan());
         assert_eq!(&block.name[..15], b"Resident Evil 3");
         assert_eq!(shared.status(), DllStatus::default());
+        #[cfg(target_os = "linux")]
+        {
+            // A block a killed SessionScope left for a process that is gone goes with the next one made.
+            let stale = std::path::Path::new("/dev/shm/sessionscope-overlay-4000000002");
+            std::fs::write(stale, [0u8; 16]).unwrap();
+            drop(Shared::create(4_000_000_003, &dir).unwrap());
+            assert!(!stale.exists());
+            let file = std::path::PathBuf::from(format!("/dev/shm/sessionscope-overlay-{pid}"));
+            assert_eq!(std::fs::metadata(&file).unwrap().len(), 1512);
+            drop(shared);
+            assert!(!file.exists(), "the block goes when SessionScope stops following the game");
+        }
+    }
+
+    /// Live check with the Linux layer: start a Vulkan program with the layer
+    /// (`DISABLE_LSFG=1 SESSIONSCOPE_LAYER=1 vkcube`), then
+    /// `cargo test live_overlay_block -- --ignored --nocapture` (SS_EXE: its
+    /// exe name, default vkcube; SS_SECS: how long, default 25). Writes changing
+    /// figures as the app does; the layer logs what it reads every 10 s to
+    /// ~/.local/state/sessionscope/layer.log.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn live_overlay_block() {
+        use crate::telemetry::SystemReading;
+        let exe = std::env::var("SS_EXE").unwrap_or_else(|_| "vkcube".into());
+        let secs: u64 = std::env::var("SS_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(25);
+        let pid = std::fs::read_dir("/dev/shm")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.strip_prefix("sessionscope-")?.parse::<u32>().ok())
+            .find(|pid| {
+                std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == exe)
+            })
+            .unwrap_or_else(|| panic!("no {exe} with the layer's frame block in /dev/shm"));
+        println!("{exe}: pid {pid}");
+        load_into(pid, std::path::Path::new("")).unwrap();
+        let shared = Shared::create(pid, &std::env::temp_dir()).unwrap();
+        let start = std::time::Instant::now();
+        let mut last = DllStatus::default();
+        while start.elapsed().as_secs() < secs {
+            let t = start.elapsed().as_secs_f64();
+            let mut sys = SystemReading { cpu_pct: Some(20.0 + t), cpu_max_core_pct: Some(55.0), cpu_temp_c: Some(61.5), ram_used_mb: Some(9300.0), ram_total_mb: Some(30_900.0), ..Default::default() };
+            sys.gpu.pct = Some(98.0);
+            sys.gpu.temp_c = Some(63.0);
+            sys.gpu.power_w = Some(309.0);
+            sys.gpu.vram_used_mb = Some(7941.0);
+            sys.gpu.vram_total_mb = Some(16_303.0);
+            let game = LiveSession { name: format!("{exe} (live test)"), low_1pct_fps: Some(150.0), gpu_limit: Some("power limited".into()), system: Some(sys), ..Default::default() };
+            let frames: Vec<f32> = (0..200).map(|i| 6.0 + (i % 10) as f32 * 0.1).collect();
+            let figures = Figures { visible: (t as u64 / 10) % 2 == 0, fps: Some(160.0 + t), frame_ms: Some(1000.0 / (160.0 + t)), frames, ui_scale: 1.0, screen_height: 0 };
+            shared.write(&game, &OverlaySettings::default(), &figures, crate::games::now_ms());
+            let status = shared.status();
+            if status != last {
+                println!("{:5.1} s: layer state {} api {} frames {}", t, status.state, status.api, status.frames);
+                last = status;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(last.state, 1, "the layer opened the block");
+        assert_eq!(last.api, 1, "Vulkan");
     }
 }

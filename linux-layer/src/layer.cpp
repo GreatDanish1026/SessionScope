@@ -11,7 +11,9 @@
 // summary line every 10 s to ~/.local/state/sessionscope/layer.log, so the
 // layer can be checked without the app.
 //
-// Prototype scope: timing only, no drawing. The layer never changes what the
+// It also reads the overlay's settings and figures from SessionScope
+// (/dev/shm/sessionscope-overlay-<pid>, overlay-hook/src/shared.h) and logs
+// them with the summary. No drawing yet: the layer never changes what the
 // game submits and passes every call straight on.
 
 #include <vulkan/vk_layer.h>
@@ -20,6 +22,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -35,6 +38,7 @@
 #include <vector>
 
 #include "shm.h"
+#include "../../overlay-hook/src/shared.h"
 
 #define SS_EXPORT extern "C" __attribute__((visibility("default")))
 
@@ -168,6 +172,137 @@ struct ShmCleanup {
     }
 } g_cleanup;
 
+// ---------------------------------------------------------------- overlay block
+//
+// SessionScope writes the overlay's settings and figures to
+// /dev/shm/sessionscope-overlay-<pid> (shared::Block, the Windows DLL's layout)
+// while it follows this game, and removes it when it stops. The layer looks
+// for it once a second, and again when the figures stop changing (SessionScope
+// restarted: a new block under the same name).
+
+struct Overlay {
+    shared::Block* block = nullptr;
+    ino_t inode = 0;
+    uint64_t checked_ns = 0;
+    uint64_t last_updated_ms = 0;
+    uint64_t updated_seen_ns = 0;  // when updated_ms last changed
+    shared::Block copy{};          // the latest consistent copy
+    bool have_copy = false;
+} g_overlay;
+
+void overlay_detach(const char* why) {
+    auto& o = g_overlay;
+    if (!o.block) return;
+    munmap(o.block, sizeof(shared::Block));
+    o.block = nullptr;
+    o.have_copy = false;
+    log_line("overlay: block closed (%s)", why);
+}
+
+// Opens the block if there is one (or a new one replaced it).
+void overlay_open() {
+    auto& o = g_overlay;
+    char name[64];
+    snprintf(name, sizeof name, "/sessionscope-overlay-%d", int(getpid()));
+    int fd = shm_open(name, O_RDWR | O_CLOEXEC, 0);
+    if (fd < 0) {
+        if (o.block) overlay_detach("SessionScope removed it");
+        return;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || size_t(st.st_size) < sizeof(shared::Block) || (o.block && st.st_ino == o.inode)) {
+        close(fd);
+        return;
+    }
+    void* p = mmap(nullptr, sizeof(shared::Block), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) return;
+    auto* b = static_cast<shared::Block*>(p);
+    if (b->magic != shared::kMagic || b->version != shared::kVersion) {
+        log_line("overlay: block %s has magic %08x version %u, expected %08x version %u", name, b->magic, b->version,
+                 shared::kMagic, shared::kVersion);
+        munmap(p, sizeof(shared::Block));
+        return;
+    }
+    if (o.block) overlay_detach("replaced by a new one");
+    o.block = b;
+    o.inode = st.st_ino;
+    o.last_updated_ms = 0;
+    o.updated_seen_ns = now_ns();
+    b->dll_api = 1;  // Vulkan
+    __atomic_store_n(&b->dll_state, uint32_t(shared::Loaded), __ATOMIC_RELEASE);
+    log_line("overlay: block %s open", name);
+}
+
+// A consistent copy of SessionScope's fields (sequence lock: seq is odd while it writes).
+bool overlay_read(shared::Block& out) {
+    const shared::Block* b = g_overlay.block;
+    for (int tries = 0; tries < 4; ++tries) {
+        uint32_t before = __atomic_load_n(&b->seq, __ATOMIC_ACQUIRE);
+        if (before & 1) continue;
+        memcpy(&out, const_cast<const void*>(static_cast<const volatile void*>(b)), sizeof out);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&b->seq, __ATOMIC_RELAXED) == before) return true;
+    }
+    return false;
+}
+
+// Once per present (under g_lock).
+void overlay_tick(uint64_t t) {
+    auto& o = g_overlay;
+    bool stale = o.block && t - o.updated_seen_ns > 3000000000ull;
+    if (t - o.checked_ns >= 1000000000ull && (!o.block || stale)) {
+        o.checked_ns = t;
+        overlay_open();
+    }
+    if (!o.block) return;
+    shared::Block copy;
+    if (overlay_read(copy)) {
+        if (copy.updated_ms != o.last_updated_ms) {
+            o.last_updated_ms = copy.updated_ms;
+            o.updated_seen_ns = t;
+        }
+        o.copy = copy;
+        o.have_copy = true;
+    }
+}
+
+std::string fmt_value(float v, const char* unit, int decimals = 0) {
+    if (std::isnan(v)) return "-";
+    char buf[32];
+    snprintf(buf, sizeof buf, "%.*f%s", decimals, double(v), unit);
+    return buf;
+}
+
+// The figures as the layer sees them, with the 10 s summary.
+void overlay_summary() {
+    auto& o = g_overlay;
+    if (!o.block) return;
+    if (!o.have_copy) {
+        log_line("overlay: no consistent copy yet");
+        return;
+    }
+    const auto& c = o.copy;
+    using namespace shared;
+    auto v = [&](int i) { return c.values[i]; };
+    timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    int64_t now_ms = int64_t(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
+    double age = double(now_ms - int64_t(c.updated_ms)) / 1000.0;
+    log_line("overlay: %s, %s, corner %u size %u layout %u show %02x opacity %.2f | %s fps %s ms, 1%% low %s | "
+             "GPU %s %s %s | CPU %s (core %s) %s | VRAM %s/%s RAM %s/%s | %u graph frames, last %s | "
+             "limit \"%s\" | written %.1f s ago",
+             c.name, (c.flags & Visible) ? "visible" : "hidden", c.corner, c.size, c.layout, c.show,
+             double(c.opacity), fmt_value(v(Fps), "", 1).c_str(), fmt_value(v(FrameMs), "", 2).c_str(),
+             fmt_value(v(Low1), "", 1).c_str(), fmt_value(v(GpuPct), "%").c_str(),
+             fmt_value(v(GpuTemp), " C").c_str(), fmt_value(v(GpuPower), " W").c_str(),
+             fmt_value(v(CpuPct), "%").c_str(), fmt_value(v(CpuMaxCore), "%").c_str(),
+             fmt_value(v(CpuTemp), " C").c_str(), fmt_value(v(VramUsedMb), "").c_str(),
+             fmt_value(v(VramTotalMb), " MB").c_str(), fmt_value(v(RamUsedMb), "").c_str(),
+             fmt_value(v(RamTotalMb), " MB").c_str(), c.frame_count,
+             c.frame_count ? fmt_value(c.frames[c.frame_count - 1], " ms", 2).c_str() : "-", c.gpu_limit, age);
+}
+
 // ---------------------------------------------------------------- dispatch
 
 struct InstanceData {
@@ -249,7 +384,11 @@ void on_present(uint32_t swapchain_id) {
     if (s.last != 0 && swapchain_id == s.swapchain) s.ms.push_back(float(double(t - s.last) / 1e6));
     s.swapchain = swapchain_id;
     s.last = t;
-    if (t - s.window_start >= 10000000000ull) summarize(t);
+    overlay_tick(t);
+    if (t - s.window_start >= 10000000000ull) {
+        summarize(t);
+        overlay_summary();
+    }
 }
 
 // ---------------------------------------------------------------- instance

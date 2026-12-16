@@ -17,7 +17,7 @@ LAYERDIR ?= $(HOME)/.local/share/vulkan/implicit_layer.d
 
 all: build/libSessionScopeLayer.so build/sessionscope-frames
 
-build/libSessionScopeLayer.so: src/layer.cpp src/shm.h src/exports.map
+build/libSessionScopeLayer.so: src/layer.cpp src/shm.h src/exports.map ../overlay-hook/src/shared.h
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -shared -Wl,--no-undefined -Wl,-z,defs -Wl,--exclude-libs,ALL -Wl,--version-script=src/exports.map -Wl,-Bsymbolic -o $@ src/layer.cpp $(LDFLAGS) -lpthread -lrt
 

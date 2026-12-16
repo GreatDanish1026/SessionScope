@@ -207,9 +207,9 @@ fn run(app: AppHandle) {
         // The in-game overlay (games the user turned it on for) is fed whether or
         // not the overlay is on: the DLL hides itself when told to.
         let drawn_in_game = match &focus {
-            Some((game, frames)) if settings.in_game_games.contains(&game.game_id) => {
+            Some((game, frames)) if win::IN_GAME_ALWAYS || settings.in_game_games.contains(&game.game_id) => {
                 let fg = foreground_window();
-                let visible = settings.enabled && fg.is_some_and(|(_, pid)| pid == game.pid);
+                let visible = settings.enabled && (win::IN_GAME_ALWAYS || fg.is_some_and(|(_, pid)| pid == game.pid));
                 let (rate, recent) = match frames.lock() {
                     Ok(f) => (f.live_rate(games::now_ms()), f.recent_frames(GRAPH_FRAMES)),
                     Err(_) => (None, Vec::new()),
@@ -384,10 +384,9 @@ fn tick_in_game(
             .try_state::<crate::AppState>()
             .and_then(|s| s.db.lock().ok().and_then(|conn| ingame::blocked_reason(&conn, game.game_id)))
             .or_else(|| ingame::anti_cheat_in_process(game.pid).map(ingame::blocked_text));
-        let result = match (blocked, ingame::dll_path(app)) {
-            (Some(reason), _) => Err(reason),
-            (None, None) => Err(format!("{} is missing from SessionScope's folder", ingame::DLL_FILE)),
-            (None, Some(dll)) => ingame::load_into(game.pid, &dll),
+        let result = match blocked {
+            Some(reason) => Err(reason),
+            None => ingame::load(app, game.pid),
         };
         match result {
             Ok(()) => {
@@ -396,6 +395,8 @@ fn tick_in_game(
             }
             Err(e) => {
                 state.gave_up = true;
+                // The block goes (on Linux the layer is in the game already and would draw from it).
+                state.shared = None;
                 log_line(app, format!("    In-game overlay not loaded into {}: {e}", game.exe));
                 set_status(app, Some((game.game_id, format!("Not loaded: {e}"))));
                 return false;
@@ -414,7 +415,10 @@ fn tick_in_game(
     }
     let drawing = status.state == ingame::DLL_DRAWING && state.frames_changed.elapsed() < Duration::from_millis(1500);
     let text = if drawing {
-        format!("Drawing inside the game (DirectX {})", status.api)
+        match status.api {
+            1 => "Drawing inside the game (Vulkan)".to_string(),
+            api => format!("Drawing inside the game (DirectX {api})"),
+        }
     } else if status.state == ingame::DLL_FAILED {
         format!("Could not draw in this game: details in overlay-{}.log in SessionScope's data folder", game.pid)
     } else if !state.loaded {

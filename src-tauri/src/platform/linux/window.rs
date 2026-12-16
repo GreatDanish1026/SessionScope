@@ -8,6 +8,11 @@ use tauri::WebviewWindow;
 /// panics making an unrealised window click-through).
 pub const OVERLAY_WINDOW: bool = false;
 
+/// The in-game overlay is drawn by the Vulkan layer, for every game that runs
+/// with it (the launch option is the per-game choice). Wayland doesn't say
+/// which window is in front, so the overlay shows whenever it is on.
+pub const IN_GAME_ALWAYS: bool = true;
+
 pub fn foreground() -> Option<(isize, u32)> {
     None
 }

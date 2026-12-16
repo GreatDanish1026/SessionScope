@@ -5,6 +5,10 @@ use tauri::WebviewWindow;
 
 /// The overlay is a click-through window over the game.
 pub const OVERLAY_WINDOW: bool = true;
+
+/// The in-game overlay (the DLL) is only for games the user turns it on for,
+/// and shows while the game is in front.
+pub const IN_GAME_ALWAYS: bool = false;
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows_sys::Win32::UI::WindowsAndMessaging::{

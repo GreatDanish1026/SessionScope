@@ -1,7 +1,10 @@
 // Shared memory between SessionScope (writer of settings and figures) and the in-game overlay DLL
 // (writer of its own state). Must match src-tauri/src/ingame.rs `Block` byte for byte.
+// The Linux Vulkan layer (linux-layer/) uses the same block.
 //
 // Name: Local\SessionScopeOverlay-<game pid>. SessionScope creates it before loading the DLL.
+// On Linux: /dev/shm/sessionscope-overlay-<game pid>, created by SessionScope while it follows the
+// game and removed when it stops; the layer opens it.
 // Figures are published with a sequence lock: `seq` is odd while SessionScope writes; a reader
 // copies the block and keeps the copy only if `seq` was even and unchanged around the copy.
 #pragma once
@@ -22,6 +25,7 @@ enum Show : uint8_t { Graph = 1, Lows = 2, Gpu = 4, Cpu = 8, Memory = 16 };
 // corner: 0 top-left, 1 top-center, 2 top-right, 3 bottom-left, 4 bottom-center, 5 bottom-right
 // size: 0 small, 1 medium, 2 large; layout: 0 full, 1 compact
 enum DllState : uint32_t { Loaded = 1, Hooked = 2, Drawing = 3, Failed = 4 };
+// dll_api: 11 or 12 (the DLL's Direct3D), 1 for Vulkan (the Linux layer).
 
 #pragma pack(push, 4)
 struct Block {
@@ -39,7 +43,11 @@ struct Block {
     float frames[kFrames];      // frame times (ms)
     char name[128];             // game name, UTF-8, NUL-terminated
     char gpu_limit[32];         // e.g. "power limited", UTF-8, may be empty
+#ifdef _WIN32
     wchar_t log_dir[260];       // SessionScope's data folder (the DLL's log goes there)
+#else
+    char16_t log_dir[260];      // the same, UTF-16 (wchar_t is 4 bytes on Linux; unused by the layer)
+#endif
     // Written by the DLL:
     volatile uint32_t dll_state;
     volatile uint32_t dll_frames;  // frames drawn (wraps)
