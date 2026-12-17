@@ -36,6 +36,17 @@ The Windows build was last checked at 6a1dcd9 (the platform split). Since then t
 
 Write down what passed here, then pull the results back to Linux.
 
+**Results (2026-12-17, at af4e06e):**
+1. Passed. The overlay DLL rebuilt cleanly, the MSVC build has no warnings, and `cargo test` passes 115 with 13 ignored. The read-only live tests pass: PC checks, memory totals, driver controls, setup files, game versions, GPU following, process setup. ashpd, tokio and futures-util are not direct dependencies on Windows (`cargo tree -i ashpd`: nothing).
+2. **DX12 passed** (Resonance in HDR10, borderless, with ReShade + RenoDX): the DLL loaded and hooked, output "HDR10, white 241 nits", and the maintainer says everything looks right (font, memory row, graph). **DX11 not exercised:** the DX11 game played (STAGE TOUR) didn't have the in-game overlay switched on, so it used the desktop overlay window.
+3. Passed: the maintainer checked the 5 s graph in Resonance.
+4. Passed. Registered at start, or "unavailable" while the installed app held it, then "registered" 20 s after that app quit (`reclaim`). Settings changed it to Ctrl+Shift+F9, and a key press toggled the overlay off and on. "Ctrl+Bogus" and a taken F10 were refused, keeping the old one. Settings shows the editable field.
+5. Passed: `LABEL` is "Start with Windows", and Settings and setup keep their Windows text.
+6. Passed: `isLinux` is false. The sidebar has PC checks. Settings has "Inside games", "A Windows notification", "Start with Windows", and the PresentMon / PawnIO / MinHook credits; the RTSS row was hidden because RTSS wasn't running. Resonance's page has "Draw the overlay inside the game" with its switch and NVIDIA driver settings. `Setup.jsx`'s Windows branches are the old text.
+7. Passed. Resonance and STAGE TOUR sessions: capture, setup line, PC line. The 37 saved covers were replaced with 600x900 ones once.
+8. Passed: a signed build (the `.sig` was made; release\v1.6.0 untouched) holds the same 12 files as the 1.6.0 installer, with no layer resources.
+9. VERSIONS.txt now mentions `imgui_impl_vulkan`. AppImage signing is still to decide.
+
 ## Linux plan (agreed 2026-12-16)
 
 About half the Rust code is already platform-neutral: `analysis`, `db`, `framestats`, `compare`, `experiments`, `games`/`matcher`, `monitor`, `idle`, `export`, `retention`. The React frontend runs as it is in Tauri on Linux (WebKitGTK). What has to be replaced is the OS layer.
