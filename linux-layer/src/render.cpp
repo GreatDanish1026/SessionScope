@@ -9,7 +9,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <string>
@@ -20,6 +23,7 @@
 #include "imgui.h"
 #include "imgui_impl_vulkan.h"
 #include "log.h"
+#include "overlay_frag.h"  // ss_overlay_frag: src/overlay.frag as SPIR-V
 
 // Inter (SIL Open Font License 1.1, third_party/inter/LICENSE.txt), built in
 // by fonts.cpp: games in Steam's container may not see the system's fonts.
@@ -97,6 +101,8 @@ struct Renderer {
     VkQueue imgui_queue = VK_NULL_HANDLE;  // ImGui uploads textures on it: the presenting queue
     uint32_t imgui_family = 0;
     VkFormat pipeline_format = VK_FORMAT_UNDEFINED;
+    int pipeline_mode = -1;  // the Output its pipeline converts to
+    float pipeline_white = 0;
     Slot slots[kSlots];
     uint32_t next_slot = 0;
     std::unordered_set<std::string> logged;  // problems logged once
@@ -146,10 +152,62 @@ VKAPI_ATTR VkResult VKAPI_CALL imgui_allocate_command_buffers(VkDevice device, c
     return r;
 }
 
+// How the overlay's colours are written (overlay.frag's MODE and WHITE), from the
+// swapchain's colour space. False for colour spaces it doesn't draw in.
+struct Output {
+    int mode;     // 0 SDR, 1 scRGB, 2 HDR10
+    float white;  // nits of the overlay's white
+    const char* name;
+};
+
+bool output_for(VkColorSpaceKHR cs, Output* out) {
+    // The overlay's white: the content's reference white by default (wp-color-management's
+    // defaults: 203 nits for PQ, 80 for scRGB's 1.0), which KWin shows at its SDR brightness.
+    // SESSIONSCOPE_OVERLAY_WHITE=<nits> overrides it, for testing.
+    static const float forced = [] {
+        const char* v = getenv("SESSIONSCOPE_OVERLAY_WHITE");
+        return v ? float(atof(v)) : 0.0f;
+    }();
+    switch (cs) {
+    case VK_COLOR_SPACE_SRGB_NONLINEAR_KHR: *out = {0, 0, "SDR"}; return true;
+    case VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT: *out = {1, forced > 0 ? forced : 80.0f, "scRGB"}; return true;
+    case VK_COLOR_SPACE_HDR10_ST2084_EXT: *out = {2, forced > 0 ? forced : 203.0f, "HDR10"}; return true;
+    default: return false;
+    }
+}
+
+// ImGui makes its pipelines without specialisation: the fragment stage gets the output's here.
+struct Spec {
+    int32_t mode;
+    float white;
+} g_spec{0, 203.0f};
+PFN_vkCreateGraphicsPipelines g_next_pipelines = nullptr;
+
+VKAPI_ATTR VkResult VKAPI_CALL imgui_create_pipelines(VkDevice device, VkPipelineCache cache, uint32_t count,
+                                                      const VkGraphicsPipelineCreateInfo* infos,
+                                                      const VkAllocationCallbacks* alloc, VkPipeline* out) {
+    static const VkSpecializationMapEntry map[2] = {{0, offsetof(Spec, mode), sizeof(int32_t)},
+                                                    {1, offsetof(Spec, white), sizeof(float)}};
+    const VkSpecializationInfo spec{2, map, sizeof(Spec), &g_spec};
+    std::vector<VkGraphicsPipelineCreateInfo> ci(infos, infos + count);
+    std::vector<std::vector<VkPipelineShaderStageCreateInfo>> stages(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        stages[i].assign(ci[i].pStages, ci[i].pStages + ci[i].stageCount);
+        for (auto& st : stages[i])
+            if (st.stage == VK_SHADER_STAGE_FRAGMENT_BIT && !st.pSpecializationInfo) st.pSpecializationInfo = &spec;
+        ci[i].pStages = stages[i].data();
+    }
+    return g_next_pipelines(device, cache, count, ci.data(), alloc, out);
+}
+
 PFN_vkVoidFunction imgui_load(const char* name, void* user) {
     auto* r = static_cast<Renderer*>(user);
     if (strcmp(name, "vkAllocateCommandBuffers") == 0)
         return reinterpret_cast<PFN_vkVoidFunction>(imgui_allocate_command_buffers);
+    if (strcmp(name, "vkCreateGraphicsPipelines") == 0) {
+        g_next_pipelines = reinterpret_cast<PFN_vkCreateGraphicsPipelines>(r->info.gdpa(r->info.device, name));
+        return g_next_pipelines ? reinterpret_cast<PFN_vkVoidFunction>(imgui_create_pipelines) : nullptr;
+    }
     if (strcmp(name, "vkQueueWaitIdle") == 0) {
         g_next_wait_idle = reinterpret_cast<PFN_vkQueueWaitIdle>(r->info.gdpa(r->info.device, name));
         return g_next_wait_idle ? reinterpret_cast<PFN_vkVoidFunction>(imgui_queue_wait_idle) : nullptr;
@@ -323,7 +381,7 @@ void imgui_stop(Renderer* r) {
 }
 
 // ImGui with the overlay's fonts and style, drawing on this queue into images of this format.
-bool imgui_start(Renderer* r, VkQueue queue, uint32_t family, VkFormat format) {
+bool imgui_start(Renderer* r, VkQueue queue, uint32_t family, VkFormat format, const Output& out) {
     const Fn& f = r->f;
     VkDevice dev = r->info.device;
     VkRenderPass pass = pass_for(r, format);
@@ -370,9 +428,15 @@ bool imgui_start(Renderer* r, VkQueue queue, uint32_t family, VkFormat format) {
     ii.PipelineInfoMain.Subpass = 0;
     ii.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     ii.CheckVkResultFn = imgui_check;
+    ii.CustomShaderFragCreateInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    ii.CustomShaderFragCreateInfo.codeSize = sizeof(ss_overlay_frag);
+    ii.CustomShaderFragCreateInfo.pCode = ss_overlay_frag;
+    g_spec = {out.mode, out.white};
     if (!ImGui_ImplVulkan_Init(&ii)) return false;
     r->imgui_queue = queue;
     r->pipeline_format = format;
+    r->pipeline_mode = out.mode;
+    r->pipeline_white = out.white;
     g_owner = r;
     return true;
 }
@@ -509,8 +573,10 @@ DrawResult draw(Renderer* r, VkQueue queue, const VkPresentInfoKHR& info, const 
     auto s = r->swapchains.find(info.pSwapchains[0]);
     if (s == r->swapchains.end() || !s->second.usable) return DrawResult::Skipped;
     Swapchain& sc = s->second;
-    if (sc.color_space != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
-        if (r->once("hdr")) log_line("overlay: colour space %d (HDR) is not drawn yet", int(sc.color_space));
+    Output out;
+    if (!output_for(sc.color_space, &out)) {
+        if (r->once("cs " + std::to_string(int(sc.color_space))))
+            log_line("overlay: colour space %d is not drawn", int(sc.color_space));
         return DrawResult::Skipped;
     }
     uint32_t index = info.pImageIndices[0];
@@ -521,22 +587,23 @@ DrawResult draw(Renderer* r, VkQueue queue, const VkPresentInfoKHR& info, const 
 
     if (r->imgui_failed) return DrawResult::Failed;
     if (!r->imgui) {
-        if (!imgui_start(r, queue, family, sc.format)) {
+        if (!imgui_start(r, queue, family, sc.format, out)) {
             log_line("overlay: could not set up ImGui on this device");
             imgui_stop(r);
             r->imgui_failed = true;
             return DrawResult::Failed;
         }
-        log_line("overlay: ImGui ready (Vulkan %u.%u, queue family %u, format %d)",
+        log_line("overlay: ImGui ready (Vulkan %u.%u, queue family %u, format %d, %s%s)",
                  VK_API_VERSION_MAJOR(r->info.api_version), VK_API_VERSION_MINOR(r->info.api_version), family,
-                 int(sc.format));
+                 int(sc.format), out.name, out.mode ? (", white " + std::to_string(int(out.white)) + " nits").c_str() : "");
     }
     if (queue != r->imgui_queue) {
         if (r->once("other queue")) log_line("overlay: present on another queue than the first: not drawn");
         return DrawResult::Skipped;
     }
-    if (sc.format != r->pipeline_format) {
+    if (sc.format != r->pipeline_format || out.mode != r->pipeline_mode || out.white != r->pipeline_white) {
         wait_slots(r);
+        g_spec = {out.mode, out.white};
         ImGui_ImplVulkan_PipelineInfo pi{};
         pi.RenderPass = pass_for(r, sc.format);
         pi.Subpass = 0;
@@ -544,7 +611,10 @@ DrawResult draw(Renderer* r, VkQueue queue, const VkPresentInfoKHR& info, const 
         if (!pi.RenderPass) return DrawResult::Failed;
         ImGui_ImplVulkan_CreateMainPipeline(&pi);
         r->pipeline_format = sc.format;
-        log_line("overlay: pipeline made again for format %d", int(sc.format));
+        r->pipeline_mode = out.mode;
+        r->pipeline_white = out.white;
+        log_line("overlay: pipeline made again for format %d, %s%s", int(sc.format), out.name,
+                 out.mode ? (", white " + std::to_string(int(out.white)) + " nits").c_str() : "");
     }
 
     Slot& slot = r->slots[r->next_slot];
@@ -553,7 +623,7 @@ DrawResult draw(Renderer* r, VkQueue queue, const VkPresentInfoKHR& info, const 
     ImGui_ImplVulkan_NewFrame();
     DrawFrame(float(sc.extent.width), float(sc.extent.height), *panel.data);
     ImDrawData* dd = ImGui::GetDrawData();
-    if (is_srgb(sc.format)) linearize(dd);
+    if (out.mode == 0 && is_srgb(sc.format)) linearize(dd);
 
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
