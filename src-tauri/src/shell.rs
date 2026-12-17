@@ -260,7 +260,7 @@ pub fn create_tray(app: &AppHandle, settings: AppSettings) -> tauri::Result<()> 
     let autostart_item = CheckMenuItem::with_id(
         app,
         "autostart",
-        "Start with Windows",
+        crate::platform::autostart::LABEL,
         true,
         autostart::state().enabled,
         None::<&str>,

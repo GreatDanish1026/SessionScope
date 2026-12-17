@@ -9,6 +9,7 @@ import GameCover from "../components/GameCover";
 import StoreBadge from "../components/StoreBadge";
 import UChart, { AXIS_SIZE, formatClock } from "../components/UChart";
 import { formatDuration } from "../lib/format";
+import { isLinux } from "../lib/platform";
 import { allSessionTags, deleteSession, exportSession, getSessionDetail, setSessionNotes } from "../services/app";
 
 const num = (v, d = 0) =>
@@ -97,7 +98,7 @@ function VramNote({ full }) {
           </>
         )}
         {worse
-          ? "When the memory runs out, Windows moves textures to system memory and the game waits for them: lower the texture quality, or close other programs using the GPU."
+          ? `When the memory runs out, ${isLinux ? "the driver" : "Windows"} moves textures to system memory and the game waits for them: lower the texture quality, or close other programs using the GPU.`
           : "Games often fill most of the memory on purpose; it only matters when stutters come with it."}
       </div>
     </section>

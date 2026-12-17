@@ -287,9 +287,9 @@ fn set_autostart(app: tauri::AppHandle, state: tauri::State<'_, AppState>, enabl
     shell::autostart::set(enabled, minimized)?;
     shell::sync_autostart_item(&app);
     state.log.line(if enabled {
-        format!("Start with Windows on{}", if minimized { " (in the tray)" } else { "" })
+        format!("{} on{}", platform::autostart::LABEL, if minimized { " (in the tray)" } else { "" })
     } else {
-        "Start with Windows off".to_string()
+        format!("{} off", platform::autostart::LABEL)
     });
     Ok(settings_view(&app))
 }
@@ -1004,7 +1004,7 @@ pub fn run() {
                 && !cfg!(debug_assertions)
                 && shell::autostart::set(true, autostart.minimized).is_ok()
             {
-                log.line("Start with Windows updated to this copy of SessionScope");
+                log.line(format!("{} updated to this copy of SessionScope", platform::autostart::LABEL));
             }
             log.line(format!("Frame capture rights: {}", system::capture_rights()));
             if let Err(e) = notify::register(app.handle(), &data_dir) {

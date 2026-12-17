@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Layers, ShieldAlert } from "lucide-react";
 
+import { isLinux } from "../lib/platform";
 import { Toggle } from "../pages/OverlaySettings";
 import { getInGameOverlay, setInGameOverlay } from "../services/app";
 
@@ -47,18 +48,26 @@ export default function InGameOverlayCard({ gameId, playing }) {
       </div>
       <div className="min-w-0 flex-1">
         <div id={`ingame-${gameId}`} className="text-sm font-semibold">
-          Draw the overlay inside the game
+          {isLinux ? "Frame capture and overlay" : "Draw the overlay inside the game"}
         </div>
-        <p className="mt-0.5 text-xs text-[var(--color-ink-3)]">
-          For games in exclusive full screen, where the overlay window can't show. While you play, SessionScope loads a small
-          module into the game that draws the overlay in its own frames. 64-bit DirectX 11 and 12 games.
-        </p>
+        {isLinux ? (
+          <p className="mt-0.5 text-xs text-[var(--color-ink-3)]">
+            SessionScope's Vulkan layer records the frames and draws the overlay inside the game. In Steam, open the game's
+            Properties and add <span className="font-mono text-[var(--color-ink-2)]">SESSIONSCOPE_LAYER=1 %command%</span> to its
+            launch options. Proton and native Vulkan games.
+          </p>
+        ) : (
+          <p className="mt-0.5 text-xs text-[var(--color-ink-3)]">
+            For games in exclusive full screen, where the overlay window can't show. While you play, SessionScope loads a small
+            module into the game that draws the overlay in its own frames. 64-bit DirectX 11 and 12 games.
+          </p>
+        )}
         {view.blocked && (
           <p className="mt-2 text-xs" style={{ color: "var(--color-warning)" }}>
             {view.blocked}
           </p>
         )}
-        {view.on && view.status && (
+        {(view.on || isLinux) && view.status && (
           <p className="mt-2 flex items-center gap-1.5 text-xs text-[var(--color-ink-2)]">
             <span
               className={`h-2 w-2 rounded-full ${drawing ? "animate-pulse" : ""}`}
@@ -67,7 +76,7 @@ export default function InGameOverlayCard({ gameId, playing }) {
             {view.status}
           </p>
         )}
-        {view.on && !view.status && !view.blocked && (
+        {view.on && !isLinux && !view.status && !view.blocked && (
           <p className="mt-2 text-xs text-[var(--color-ink-2)]">
             {playing ? "Takes effect next time you start the game." : "On: used the next time you play."}
           </p>
@@ -78,12 +87,14 @@ export default function InGameOverlayCard({ gameId, playing }) {
           </p>
         )}
       </div>
-      <Toggle
-        checked={view.on}
-        disabled={!!view.blocked && !view.on}
-        labelledBy={`ingame-${gameId}`}
-        onChange={toggle}
-      />
+      {!isLinux && (
+        <Toggle
+          checked={view.on}
+          disabled={!!view.blocked && !view.on}
+          labelledBy={`ingame-${gameId}`}
+          onChange={toggle}
+        />
+      )}
     </section>
   );
 }

@@ -3,7 +3,8 @@ import { Activity, ArrowRight, Gamepad2, Layers, Power, ShieldCheck, Thermometer
 
 import { storeInfo } from "../components/StoreBadge";
 import { finishSetup, setAutostart, setOverlaySettings } from "../services/app";
-import { HotkeyField } from "./OverlaySettings";
+import { isLinux } from "../lib/platform";
+import { DesktopHotkey, HotkeyField } from "./OverlaySettings";
 import { CaptureRights, CpuTemperature, Row, Toggle } from "./Settings";
 
 /*
@@ -95,7 +96,11 @@ export default function Setup({ settings, games, overlay, onSettings, onOverlay,
           n={1}
           icon={Gamepad2}
           title="Your games"
-          text="SessionScope looked through Steam, Epic, GOG, EA, Ubisoft and Xbox. A game counts as soon as it runs: nothing to set up per game."
+          text={
+            isLinux
+              ? "SessionScope looked through your Steam libraries. A game counts as soon as it runs: nothing to set up per game."
+              : "SessionScope looked through Steam, Epic, GOG, EA, Ubisoft and Xbox. A game counts as soon as it runs: nothing to set up per game."
+          }
         >
           <FoundGames games={games} />
         </Step>
@@ -104,7 +109,11 @@ export default function Setup({ settings, games, overlay, onSettings, onOverlay,
           n={2}
           icon={ShieldCheck}
           title="Frame capture"
-          text="Frame times come from PresentMon, which Windows only allows for administrators and members of the Performance Log Users group. Joining the group asks once, then never again."
+          text={
+            isLinux
+              ? "Frame times come from SessionScope's Vulkan layer, which loads into games started with SESSIONSCOPE_LAYER=1 %command% in their Steam launch options. Proton games (DirectX through DXVK or vkd3d-proton) and native Vulkan games."
+              : "Frame times come from PresentMon, which Windows only allows for administrators and members of the Performance Log Users group. Joining the group asks once, then never again."
+          }
         >
           <CaptureRights settings={settings} onChanged={onSettings} title={settings.captureRights === "none" ? "Not allowed yet" : "Allowed"} />
         </Step>
@@ -112,8 +121,12 @@ export default function Setup({ settings, games, overlay, onSettings, onOverlay,
         <Step
           n={3}
           icon={Thermometer}
-          title="CPU temperature (optional)"
-          text="Reading the CPU sensor needs administrator rights and the free PawnIO driver. Setting up asks Windows once; you can also do it later in Settings."
+          title={isLinux ? "CPU temperature" : "CPU temperature (optional)"}
+          text={
+            isLinux
+              ? "Read from the kernel's CPU sensor: nothing to set up."
+              : "Reading the CPU sensor needs administrator rights and the free PawnIO driver. Setting up asks Windows once; you can also do it later in Settings."
+          }
         >
           <CpuTemperature />
         </Step>
@@ -122,16 +135,26 @@ export default function Setup({ settings, games, overlay, onSettings, onOverlay,
           n={4}
           icon={Layers}
           title="In-game overlay"
-          text="Live FPS, frame times and GPU / CPU load on top of the game, in its own see-through window. Position, size and what it shows are in Settings."
+          text={
+            isLinux
+              ? "Live FPS, frame times and GPU / CPU load drawn inside the game by the same Vulkan layer. Position, size and what it shows are in Settings."
+              : "Live FPS, frame times and GPU / CPU load on top of the game, in its own see-through window. Position, size and what it shows are in Settings."
+          }
         >
           {ov ? (
             <div>
               <Row title="Show the overlay while a game is logged">
                 <Toggle checked={ov.enabled} onChange={(enabled) => saveOverlay({ enabled })} />
               </Row>
-              <Row title="Hotkey" detail="Turns the overlay on and off from inside a game.">
-                <HotkeyField value={ov.hotkey} onChange={(hotkey) => saveOverlay({ hotkey })} />
-              </Row>
+              {overlay.hotkeyDesktop ? (
+                <Row title="Hotkey" detail="Turns the overlay on and off from inside a game. Change it in the desktop's shortcut settings.">
+                  <DesktopHotkey bound={overlay.hotkeyBound} onError={setError} />
+                </Row>
+              ) : (
+                <Row title="Hotkey" detail="Turns the overlay on and off from inside a game.">
+                  <HotkeyField value={ov.hotkey} onChange={(hotkey) => saveOverlay({ hotkey })} />
+                </Row>
+              )}
             </div>
           ) : null}
         </Step>
@@ -139,11 +162,15 @@ export default function Setup({ settings, games, overlay, onSettings, onOverlay,
         <Step
           n={5}
           icon={Power}
-          title="Start with Windows"
-          text="SessionScope can only log games while it runs. Starting with Windows in the tray uses almost nothing until a game starts."
+          title={isLinux ? "Start at login" : "Start with Windows"}
+          text={
+            isLinux
+              ? "SessionScope can only log games while it runs. Starting at login in the tray uses almost nothing until a game starts."
+              : "SessionScope can only log games while it runs. Starting with Windows in the tray uses almost nothing until a game starts."
+          }
         >
           <div>
-            <Row title="Start SessionScope when I sign in">
+            <Row title={`Start SessionScope when I ${isLinux ? "log in" : "sign in"}`}>
               <Toggle checked={auto.enabled} onChange={(on) => run(setAutostart(on, true), onSettings)} />
             </Row>
             <Row title="Start in the tray" detail="No window at sign-in; open it from the tray icon.">

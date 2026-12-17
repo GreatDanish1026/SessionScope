@@ -4,6 +4,9 @@
 use crate::shell::autostart::{command, registered_exe, State};
 use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 
+/// The tray menu's wording.
+pub const LABEL: &str = "Start with Windows";
+
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const VALUE: &str = "SessionScope";
 

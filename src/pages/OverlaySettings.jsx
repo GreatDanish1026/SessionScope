@@ -2,6 +2,7 @@ import { createContext, useContext, useId, useEffect, useLayoutEffect, useRef, u
 import { Keyboard } from "lucide-react";
 
 import OverlayPanel, { sampleData } from "../overlay/OverlayPanel";
+import { isLinux } from "../lib/platform";
 import { configureOverlayHotkey, setOverlaySettings } from "../services/app";
 
 /** The row a control sits in: its title names the control for screen readers. */
@@ -85,7 +86,7 @@ function shortcutFrom(e) {
 
 // Linux: the desktop binds the hotkey (shortcut portal) and keeps the trigger it bound, so it is
 // shown here and changed in the desktop's shortcut settings.
-function DesktopHotkey({ bound, onError }) {
+export function DesktopHotkey({ bound, onError }) {
   return (
     <div className="flex flex-col items-end gap-1">
       <div className="flex items-center gap-2">
@@ -260,7 +261,11 @@ export default function OverlaySettings({ view, onChanged }) {
       <div className="mt-5">
         <Row
           title="Show the overlay while a game is logged"
-          detail="Drawn in its own see-through window: no other software needed. Works in borderless and windowed games."
+          detail={
+            isLinux
+              ? "Drawn inside the game by SessionScope's Vulkan layer, in games started with SESSIONSCOPE_LAYER=1 %command% in their Steam launch options. No other software needed."
+              : "Drawn in its own see-through window: no other software needed. Works in borderless and windowed games."
+          }
         >
           <Toggle checked={s.enabled} onChange={(enabled) => save({ enabled })} />
         </Row>
@@ -335,6 +340,7 @@ export default function OverlaySettings({ view, onChanged }) {
             ))}
           </div>
         </Row>
+        {!isLinux && (
         <Row
           title="Inside games"
           detail={
@@ -347,7 +353,8 @@ export default function OverlaySettings({ view, onChanged }) {
             {view.inGameNames?.length ? `${view.inGameNames.length} game${view.inGameNames.length === 1 ? "" : "s"}` : "None"}
           </span>
         </Row>
-        {(view.rtssRunning || s.rtss) && (
+        )}
+        {!isLinux && (view.rtssRunning || s.rtss) && (
           <Row
             title="Also show in RTSS"
             detail="RivaTuner Statistics Server is running: SessionScope can add its numbers to RTSS's on-screen display, which also reaches exclusive-fullscreen games. Optional."

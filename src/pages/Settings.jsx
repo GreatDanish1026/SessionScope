@@ -23,6 +23,7 @@ import {
 import OverlaySettings from "./OverlaySettings";
 import WhatsNew from "../components/WhatsNew";
 import { installUpdate } from "../services/updates";
+import { isLinux } from "../lib/platform";
 
 /** The row a control sits in: its title names the control for screen readers. */
 const RowLabel = createContext(null);
@@ -164,7 +165,9 @@ function GpuSources() {
       title="GPU readings"
       detail={
         gpus.length
-          ? "Readings follow the GPU the game draws on. NVIDIA cards are read through the NVIDIA driver; others through Windows, which has no clock speed or power draw."
+          ? isLinux
+            ? "Readings follow the GPU the game draws on, read through the NVIDIA driver. AMD and Intel GPUs aren't read on Linux yet."
+            : "Readings follow the GPU the game draws on. NVIDIA cards are read through the NVIDIA driver; others through Windows, which has no clock speed or power draw."
           : "No GPU found: GPU readings are off."
       }
     >
@@ -218,7 +221,10 @@ export function CpuTemperature() {
       "Reading the CPU sensor needs administrator rights. Setting up asks Windows once, then a small helper starts with SessionScope without prompts.";
   else if (problem) detail = problem;
   else if (status.outdated) detail = "SessionScope was updated: set up again to update the helper (one prompt).";
-  else if (status.helper === "ok") detail = "Recorded every second with each session and shown on the overlay.";
+  else if (status.helper === "ok")
+    detail = isLinux
+      ? "Read from the kernel's CPU sensor (hwmon), no setup needed. Recorded every second with each session and shown on the overlay."
+      : "Recorded every second with each session and shown on the overlay.";
   else detail = "Starting the helper…";
 
   const button = (label, fn, primary) => (
@@ -355,17 +361,28 @@ function LinkButton({ icon: Icon, label, target, onError }) {
   );
 }
 
-const CREDITS = [
-  ["PresentMon", "Intel", "MIT", "frame timing"],
-  ["Tauri", "Tauri Programme", "MIT / Apache-2.0", "app shell"],
-  ["SQLite", "SQLite authors", "public domain", "session database"],
-  ["uPlot", "Leon Sorokin", "MIT", "charts"],
-  ["React", "Meta", "MIT", "interface"],
-  ["Lucide", "Lucide contributors", "ISC", "icons"],
-  ["PawnIO modules", "namazso", "LGPL-2.1", "CPU temperature"],
-  ["Dear ImGui", "Omar Cornut", "MIT", "in-game overlay"],
-  ["MinHook", "Tsuda Kageyu", "BSD-2-Clause", "in-game overlay"],
-];
+const CREDITS = isLinux
+  ? [
+      ["Tauri", "Tauri Programme", "MIT / Apache-2.0", "app shell"],
+      ["SQLite", "SQLite authors", "public domain", "session database"],
+      ["uPlot", "Leon Sorokin", "MIT", "charts"],
+      ["React", "Meta", "MIT", "interface"],
+      ["Lucide", "Lucide contributors", "ISC", "icons"],
+      ["Dear ImGui", "Omar Cornut", "MIT", "in-game overlay"],
+      ["Inter", "Rasmus Andersson", "SIL OFL 1.1", "in-game overlay font"],
+      ["ashpd", "Bilal Elmoussaoui", "MIT", "desktop shortcut"],
+    ]
+  : [
+      ["PresentMon", "Intel", "MIT", "frame timing"],
+      ["Tauri", "Tauri Programme", "MIT / Apache-2.0", "app shell"],
+      ["SQLite", "SQLite authors", "public domain", "session database"],
+      ["uPlot", "Leon Sorokin", "MIT", "charts"],
+      ["React", "Meta", "MIT", "interface"],
+      ["Lucide", "Lucide contributors", "ISC", "icons"],
+      ["PawnIO modules", "namazso", "LGPL-2.1", "CPU temperature"],
+      ["Dear ImGui", "Omar Cornut", "MIT", "in-game overlay"],
+      ["MinHook", "Tsuda Kageyu", "BSD-2-Clause", "in-game overlay"],
+    ];
 
 /** The bold titles of changelog bullets ("- **Title:** text"), else the text. */
 /// The bold titles of a release's bullets ("- **Title:** text"); without
@@ -589,6 +606,7 @@ export default function Settings({ settings, status, onChanged, overlay, onOverl
         <CaptureRights settings={settings} onChanged={onChanged} />
         <GpuSources />
         <CpuTemperature />
+        {!isLinux && (
         <Row
           title="Notify when a session ends"
           detail="A Windows notification with the average FPS, 1% low and stutters after each session of a minute or more."
@@ -603,15 +621,26 @@ export default function Settings({ settings, status, onChanged, overlay, onOverl
             <Toggle checked={settings.notifySessionEnd} onChange={(on) => run(setNotifySessionEnd(on))} />
           </div>
         </Row>
+        )}
       </Section>
 
       <OverlaySettings view={overlay} onChanged={onOverlayChanged} />
 
       <Section title="Startup">
-        <Row title="Start with Windows" detail="Runs when you sign in, for your account only (no administrator rights).">
+        <Row
+          title={isLinux ? "Start at login" : "Start with Windows"}
+          detail={
+            isLinux
+              ? "Runs when you log in to the desktop, for your account only (a file in ~/.config/autostart)."
+              : "Runs when you sign in, for your account only (no administrator rights)."
+          }
+        >
           <Toggle checked={auto.enabled} onChange={(on) => run(setAutostart(on, auto.minimized))} />
         </Row>
-        <Row title="Start in the tray" detail="When started by Windows, stay in the tray instead of opening the window.">
+        <Row
+          title="Start in the tray"
+          detail={`When started ${isLinux ? "at login" : "by Windows"}, stay in the tray instead of opening the window.`}
+        >
           <Toggle
             checked={auto.minimized}
             disabled={!auto.enabled}
@@ -621,7 +650,7 @@ export default function Settings({ settings, status, onChanged, overlay, onOverl
         {auto.enabled && auto.otherExe && (
           <div className="mt-3 flex items-center gap-2 text-xs text-[var(--color-ink-2)]">
             <MonitorUp size={14} color="var(--color-warning)" />
-            Windows starts another copy of SessionScope. Turn this off and on to use this one.
+            {isLinux ? "Login starts" : "Windows starts"} another copy of SessionScope. Turn this off and on to use this one.
           </div>
         )}
       </Section>
