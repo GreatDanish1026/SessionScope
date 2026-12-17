@@ -606,10 +606,9 @@ export default function Settings({ settings, status, onChanged, overlay, onOverl
         <CaptureRights settings={settings} onChanged={onChanged} />
         <GpuSources />
         <CpuTemperature />
-        {!isLinux && (
         <Row
           title="Notify when a session ends"
-          detail="A Windows notification with the average FPS, 1% low and stutters after each session of a minute or more."
+          detail={`A ${isLinux ? "desktop" : "Windows"} notification with the average FPS, 1% low and stutters after each session of a minute or more.`}
         >
           <div className="flex items-center gap-3">
             <button
@@ -621,7 +620,6 @@ export default function Settings({ settings, status, onChanged, overlay, onOverl
             <Toggle checked={settings.notifySessionEnd} onChange={(on) => run(setNotifySessionEnd(on))} />
           </div>
         </Row>
-        )}
       </Section>
 
       <OverlaySettings view={overlay} onChanged={onOverlayChanged} />
