@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <map>
 #include <mutex>
 #include <string>
 #include <sys/mman.h>
@@ -422,6 +423,29 @@ void summarize(uint64_t t) {
     s.window_start = t;
 }
 
+// What the presents asked for and got, for the 10 s summary: the present mode
+// (the swapchain's, or one chosen per present with VK_KHR/EXT_swapchain_maintenance1),
+// the results, and the structures chained to VkPresentInfoKHR.
+struct PresentDiag {
+    std::map<int, uint32_t> modes, results, chained;
+} g_diag;
+
+std::string diag_counts(const std::map<int, uint32_t>& m) {
+    std::string out;
+    char buf[48];
+    for (auto& [k, n] : m) {
+        snprintf(buf, sizeof buf, "%s%d:%u", out.empty() ? "" : " ", k, n);
+        out += buf;
+    }
+    return out.empty() ? "-" : out;
+}
+
+void diag_summary() {
+    log_line("presents: modes %s | results %s | chained %s", diag_counts(g_diag.modes).c_str(),
+             diag_counts(g_diag.results).c_str(), diag_counts(g_diag.chained).c_str());
+    g_diag = PresentDiag{};
+}
+
 void on_present(uint32_t swapchain_id) {
     uint64_t t = now_ns();
     std::call_once(g_shm_once, open_shm);
@@ -448,6 +472,7 @@ void on_present(uint32_t swapchain_id) {
     overlay_tick(t);
     if (t - s.window_start >= 10000000000ull) {
         summarize(t);
+        diag_summary();
         overlay_summary();
         log_line("overlay: %s", ss::renderer_take_stats().c_str());
     }
@@ -595,6 +620,16 @@ VKAPI_ATTR VkResult VKAPI_CALL ss_CreateSwapchainKHR(VkDevice device, const VkSw
     ss::renderer_swapchain_created(dd.renderer, *out, ci);
     log_line("swapchain %u: %ux%u, format %d, colour space %d, present mode %d, %u images", s.id, s.width, s.height,
              int(s.format), int(info->imageColorSpace), int(s.mode), info->minImageCount);
+    for (auto* c = static_cast<const VkBaseInStructure*>(info->pNext); c; c = c->pNext) {
+        if (c->sType == VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_EXT) {
+            auto* m = reinterpret_cast<const VkSwapchainPresentModesCreateInfoEXT*>(c);
+            std::string list;
+            for (uint32_t i = 0; i < m->presentModeCount; ++i) list += " " + std::to_string(int(m->pPresentModes[i]));
+            log_line("swapchain %u: may switch per present between modes%s", s.id, list.c_str());
+        } else {
+            log_line("swapchain %u: create info chains sType %d", s.id, int(c->sType));
+        }
+    }
     if (g_shm) {
         g_shm->width = s.width;
         g_shm->height = s.height;
@@ -631,16 +666,37 @@ VKAPI_ATTR VkResult VKAPI_CALL ss_QueuePresentKHR(VkQueue queue, const VkPresent
             auto it = d.swapchains.find(info->pSwapchains[0]);
             if (it != d.swapchains.end()) id = it->second.id;
         }
+        VkPresentModeKHR mode = VK_PRESENT_MODE_MAX_ENUM_KHR;
+        if (info->swapchainCount > 0) {
+            auto it = d.swapchains.find(info->pSwapchains[0]);
+            if (it != d.swapchains.end()) mode = it->second.mode;
+        }
+        for (auto* c = static_cast<const VkBaseInStructure*>(info->pNext); c; c = c->pNext) {
+            g_diag.chained[int(c->sType)]++;
+            if (c->sType == VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT) {
+                auto* m = reinterpret_cast<const VkSwapchainPresentModeInfoEXT*>(c);
+                if (m->swapchainCount > 0) mode = m->pPresentModes[0];
+            }
+        }
+        g_diag.modes[int(mode)]++;
+        if (g_shm && mode != VK_PRESENT_MODE_MAX_ENUM_KHR) g_shm->present_mode = uint32_t(mode);
         on_present(id);
         // The overlay, drawn into the presented image; the present then waits on that.
         ss::DrawResult drawn = ss::renderer_draw(d.renderer, queue, *info, overlay_panel(), &wait);
         overlay_drawn(drawn);
     }
-    if (wait == VK_NULL_HANDLE) return present(queue, info);
-    changed = *info;
-    changed.waitSemaphoreCount = 1;
-    changed.pWaitSemaphores = &wait;
-    return present(queue, &changed);
+    VkResult r;
+    if (wait == VK_NULL_HANDLE) {
+        r = present(queue, info);
+    } else {
+        changed = *info;
+        changed.waitSemaphoreCount = 1;
+        changed.pWaitSemaphores = &wait;
+        r = present(queue, &changed);
+    }
+    std::lock_guard<std::mutex> g(g_lock);
+    g_diag.results[int(r)]++;
+    return r;
 }
 
 VKAPI_ATTR void VKAPI_CALL ss_GetDeviceQueue(VkDevice device, uint32_t family, uint32_t index, VkQueue* queue) {
