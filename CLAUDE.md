@@ -64,6 +64,17 @@ On Windows (next visit, after `git pull`):
 3. **The in-game overlay DLL in a DX11 game** (not exercised on 2026-12-17: STAGE TOUR used the desktop window): "Draw the overlay inside the game" on, check font, memory row, graph.
 4. The "PC:" line still appears when a session starts (`monitor.rs` now skips it only when there are no checks, as on Linux).
 
+**Results on Windows (2026-12-17, at 29dc832):**
+1. Passed: the MSVC build has no warnings, and 119 tests pass (with the new one below).
+2. **The rule hid real stutters, so it was changed.** On copies of the real data, the GPU-only rule marked 63 seconds of Vodka (session 148: 60 fps, GPU under 10 % all session) as loading. They were 150-800 ms freezes in play, reading 0-17 MB/s. Real loading reads 300-1,500 MB/s.
+   - `find_loading` now also needs the game reading in bulk in the freeze's second or one beside it: at least `HITCH_READ_MBPS` (50) and twice the session's median read rate. Resonance streams about 90 MB/s in play.
+   - Sessions with no read readings keep the GPU-only rule.
+   - New test `light_game_freeze_without_reads_stays`. The setting name stays `loading_hitches_marked_2`, since the change only marks fewer seconds; sessions the old rule already marked on Linux stay marked.
+   - Results: Vodka 148 had 63 seconds marked, now 4 (its loading); 186 (Resonance) and 187 / 188 (STAGE TOUR) mark only seconds reading 400-1,500 MB/s. Startup log: "Loading hitches: 75 second(s) in 28 stored session(s) left out".
+   - **On Linux:** run `loading_hitches_on_copy` again on a copy of the Linux database to confirm. `rchar` counts reads served from the page cache too, so Linux read rates may run higher.
+3. Passed: the overlay DLL in DX11 (STAGE TOUR, session 188). It hooked and drew from "D3D11 swap chain ready" (SDR, borderless), the hotkey toggled it, and the session-end log said "Loading hitches: 4 s left out of the stats".
+4. Passed: "PC: Memory Integrity: on, SMT: off, Frame cap (driver): 157 fps, Resizable BAR (driver): off".
+
 ## Linux plan (agreed 2026-12-16)
 
 About half the Rust code is already platform-neutral: `analysis`, `db`, `framestats`, `compare`, `experiments`, `games`/`matcher`, `monitor`, `idle`, `export`, `retention`. The React frontend runs as it is in Tauri on Linux (WebKitGTK). What has to be replaced is the OS layer.

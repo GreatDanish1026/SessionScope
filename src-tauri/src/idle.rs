@@ -20,7 +20,13 @@
 //! the stuttering seconds next to it or to a loading screen with the GPU
 //! under `JOIN_GPU_PCT` (a second where play starts partway shows more). A
 //! freeze with the GPU busy is a stutter in play (streaming, shader
-//! compiles) and stays.
+//! compiles) and stays. Where the session recorded the game's disk reads,
+//! the freeze also needs the game reading in bulk in that second or one
+//! beside it (at least `HITCH_READ_MBPS` and twice its usual rate): a
+//! light game's GPU is idle in every hitch, and only loading reads in bulk
+//! (Vodka at 60 fps, GPU under 10 %, froze for 300-800 ms in play reading
+//! 0-17 MB/s; loading read 70-700 MB/s; Resonance streams about 90 MB/s in
+//! play and loads at 300-1000).
 
 use std::collections::HashMap;
 
@@ -34,6 +40,7 @@ pub const IDLE: i64 = 2;
 const HITCH_MS: f64 = 250.0;
 const HITCH_GPU_PCT: f64 = 25.0;
 const JOIN_GPU_PCT: f64 = 35.0;
+const HITCH_READ_MBPS: f64 = 50.0;
 /// Setting: stored sessions have been checked for loading hitches once.
 const HITCHES_DONE: &str = "loading_hitches_marked_2";
 
@@ -58,6 +65,8 @@ pub struct Second {
     pub gpu_pct: Option<f64>,
     /// The game's own CPU use (share of all cores).
     pub process_cpu_pct: Option<f64>,
+    /// What the game read from disk in this second, MB/s.
+    pub read_mbps: Option<f64>,
 }
 
 impl Second {
@@ -91,8 +100,23 @@ pub fn find_loading(seconds: &[Second], loading: &[i64]) -> Vec<bool> {
     let gpu_under = |s: &Second, pct: f64| s.gpu_pct.is_some_and(|g| g < pct);
     let joins = |i: usize| seconds[i].stutters > 0 && gpu_under(&seconds[i], JOIN_GPU_PCT);
     let beside_loading = |i: usize| loading.contains(&(seconds[i].t_s - 1)) || loading.contains(&(seconds[i].t_s + 1));
+    // With disk reads recorded, a freeze is loading only while the game reads
+    // in bulk (in the second itself or one beside it): at least
+    // HITCH_READ_MBPS and twice what it usually reads, since a game
+    // that streams as it plays reads steadily.
+    let usual_read = median(seconds.iter().filter_map(|s| s.read_mbps).collect());
+    let bulk = usual_read.map(|u| HITCH_READ_MBPS.max(u * 2.0));
+    let reading = |i: usize| {
+        let Some(bulk) = bulk else { return true };
+        let near =
+            |j: usize| seconds[j].t_s.abs_diff(seconds[i].t_s) <= 1 && seconds[j].read_mbps.is_some_and(|r| r >= bulk);
+        (i.saturating_sub(1)..(i + 2).min(n)).any(near)
+    };
     let seeds: Vec<usize> = (0..n)
-        .filter(|&i| (seconds[i].max_ms >= HITCH_MS && gpu_under(&seconds[i], HITCH_GPU_PCT)) || (joins(i) && beside_loading(i)))
+        .filter(|&i| {
+            (seconds[i].max_ms >= HITCH_MS && gpu_under(&seconds[i], HITCH_GPU_PCT) && reading(i))
+                || (joins(i) && beside_loading(i))
+        })
         .collect();
     let mut out = vec![false; n];
     for i in seeds {
@@ -212,17 +236,18 @@ pub type ExactFrames = HashMap<i64, Vec<f64>>;
 /// flat, so the estimate is close. `idle` false looks for loading hitches
 /// only. Returns the seconds marked.
 pub fn mark(conn: &Connection, session_id: i64, exact: &ExactFrames, idle: bool) -> rusqlite::Result<Marked> {
-    type Row = (i64, i64, f64, f64, f64, f64, i64, Option<f64>, Option<f64>, Option<f64>, Option<f64>);
+    type Row = (i64, i64, f64, f64, f64, f64, i64, Option<f64>, Option<f64>, Option<f64>, Option<f64>, Option<f64>);
     let rows: Vec<Row> = {
         let mut stmt = conn.prepare(
             "SELECT t_ms, frames, fps, frame_p50_ms, COALESCE(frame_p99_ms, frame_p50_ms), COALESCE(frame_max_ms, frame_p50_ms),
                     COALESCE(stutters, 0), gpu_busy_ms, gpu_pct, process_cpu_pct,
-                    CASE WHEN generated > 0 AND frames > generated THEN 1000.0 * frames / (fps * (frames - generated)) END
+                    CASE WHEN generated > 0 AND frames > generated THEN 1000.0 * frames / (fps * (frames - generated)) END,
+                    process_read_mbps
              FROM samples WHERE session_id = ?1 AND COALESCE(loading, 0) = 0 AND frames > 0 AND fps > 0
                    AND frame_p50_ms IS NOT NULL ORDER BY t_ms",
         )?;
         let rows = stmt.query_map([session_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?))
         })?;
         rows.collect::<Result<_, _>>()?
     };
@@ -239,6 +264,7 @@ pub fn mark(conn: &Connection, session_id: i64, exact: &ExactFrames, idle: bool)
             gpu_busy_ms: r.7,
             gpu_pct: r.8,
             process_cpu_pct: r.9,
+            read_mbps: r.11,
         })
         .collect();
     let stored_loading: Vec<i64> = {
@@ -345,11 +371,11 @@ mod tests {
     use super::*;
 
     fn play(t: i64) -> Second {
-        Second { t_s: t, fps: 80.0 + (t % 7) as f64, p50_ms: 12.5, p99_ms: 16.0, max_ms: 17.0, stutters: 0, game_frame_ms: None, gpu_busy_ms: Some(12.0), gpu_pct: Some(95.0), process_cpu_pct: Some(80.0) }
+        Second { t_s: t, fps: 80.0 + (t % 7) as f64, p50_ms: 12.5, p99_ms: 16.0, max_ms: 17.0, stutters: 0, game_frame_ms: None, gpu_busy_ms: Some(12.0), gpu_pct: Some(95.0), process_cpu_pct: Some(80.0), read_mbps: None }
     }
 
     fn menu(t: i64) -> Second {
-        Second { t_s: t, fps: 60.0, p50_ms: 16.7, p99_ms: 17.2, max_ms: 17.5, stutters: 0, game_frame_ms: None, gpu_busy_ms: Some(3.0), gpu_pct: Some(20.0), process_cpu_pct: Some(30.0) }
+        Second { t_s: t, fps: 60.0, p50_ms: 16.7, p99_ms: 17.2, max_ms: 17.5, stutters: 0, game_frame_ms: None, gpu_busy_ms: Some(3.0), gpu_pct: Some(20.0), process_cpu_pct: Some(30.0), read_mbps: None }
     }
 
     /// A second with a freeze of `max` ms and `stutters`, the GPU `gpu` % busy.
@@ -403,6 +429,22 @@ mod tests {
     }
 
     #[test]
+    fn light_game_freeze_without_reads_stays() {
+        // Vodka (Windows session 148): 60 fps with the GPU under 10 % all
+        // session, so every freeze has an idle GPU. Loading read in bulk.
+        let light = |t, read| Second { gpu_pct: Some(5.0), read_mbps: Some(read), ..play(t) };
+        let mut s: Vec<Second> = (0..60).map(|t| light(t, 2.5)).collect();
+        s[22] = Second { max_ms: 2659.0, p99_ms: 2659.0, stutters: 1, gpu_pct: Some(0.0), read_mbps: Some(51.9), ..play(22) };
+        s[23] = Second { max_ms: 1522.0, p99_ms: 1522.0, stutters: 1, gpu_pct: Some(1.0), read_mbps: Some(72.9), ..play(23) };
+        s[24] = Second { max_ms: 589.0, p99_ms: 589.0, stutters: 2, gpu_pct: Some(3.0), read_mbps: Some(8.4), ..play(24) };
+        // Play: a 436 ms freeze reading almost nothing.
+        s[40] = Second { max_ms: 436.0, p99_ms: 436.0, stutters: 2, gpu_pct: Some(3.0), read_mbps: Some(0.1), ..play(40) };
+        let l = find_loading(&s, &[]);
+        let marked: Vec<i64> = s.iter().zip(&l).filter(|(_, m)| **m).map(|(x, _)| x.t_s).collect();
+        assert_eq!(marked, vec![22, 23, 24]);
+    }
+
+    #[test]
     fn menu_after_heavy_play_is_idle() {
         let mut s: Vec<Second> = (0..300).map(play).collect();
         s.extend((300..400).map(menu));
@@ -431,7 +473,7 @@ mod tests {
     #[test]
     fn light_scene_under_the_gameplay_cap_stays() {
         // Gameplay capped at 157 fps most of the time, the GPU fairly busy.
-        let capped = |t| Second { fps: 157.0, p50_ms: 6.37, p99_ms: 7.0, max_ms: 7.5, stutters: 0, game_frame_ms: None, gpu_busy_ms: Some(4.6), gpu_pct: Some(70.0), process_cpu_pct: Some(21.0), t_s: t };
+        let capped = |t| Second { fps: 157.0, p50_ms: 6.37, p99_ms: 7.0, max_ms: 7.5, stutters: 0, game_frame_ms: None, gpu_busy_ms: Some(4.6), gpu_pct: Some(70.0), process_cpu_pct: Some(21.0), read_mbps: None, t_s: t };
         let mut s: Vec<Second> = (0..300).map(capped).collect();
         s.extend((300..360).map(|t| Second { gpu_busy_ms: Some(1.7), gpu_pct: Some(25.0), process_cpu_pct: Some(10.0), ..capped(t) }));
         assert!(find(&s).iter().all(|x| !x));
@@ -442,7 +484,7 @@ mod tests {
         // FG 2x: on screen every 8.3 ms, the game renders every 16.7 ms with
         // the GPU busy 15 ms. Busy against the on-screen frame reads 1.8 (full).
         // A menu without FG next to it is still found.
-        let play_fg = |t| Second { fps: 120.0 + (t % 7) as f64, p50_ms: 8.3, p99_ms: 10.0, max_ms: 11.0, stutters: 0, game_frame_ms: Some(16.7), gpu_busy_ms: Some(15.0), gpu_pct: Some(97.0), process_cpu_pct: Some(60.0), t_s: t };
+        let play_fg = |t| Second { fps: 120.0 + (t % 7) as f64, p50_ms: 8.3, p99_ms: 10.0, max_ms: 11.0, stutters: 0, game_frame_ms: Some(16.7), gpu_busy_ms: Some(15.0), gpu_pct: Some(97.0), process_cpu_pct: Some(60.0), read_mbps: None, t_s: t };
         let mut s: Vec<Second> = (0..300).map(play_fg).collect();
         s.extend((300..360).map(menu));
         let idle = find(&s);
