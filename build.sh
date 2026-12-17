@@ -7,7 +7,9 @@
 #   ./build.sh --release  release build + AppImage under src-tauri/target/release/bundle/appimage
 #
 # The AppImage's updater artifacts need the signing key (~/.tauri/sessionscope.key, never in the
-# repository). Without it the AppImage is built unsigned, with no updater artifacts.
+# repository). Without it the AppImage is built unsigned, with no updater artifacts. With it the
+# AppImage, its .sig and latest.json go to release/v<version>; put Windows' latest.json there
+# first and the Linux entry is added to it.
 set -eu
 cd "$(dirname "$0")"
 
@@ -30,6 +32,40 @@ case "${1:-}" in
     if [ -f "$key" ]; then
         step "tauri build (signed)"
         TAURI_SIGNING_PRIVATE_KEY="$(cat "$key")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" npx tauri build
+        step "release files"
+        python3 -I - <<'EOF'
+# release/v<version>: the AppImage, its signature, and latest.json with a linux-x86_64 entry.
+# A latest.json already there (build.ps1's, copied from Windows) keeps its other platforms,
+# notes and date, so one file serves both.
+import json, os, re, shutil, time
+version = json.load(open("src-tauri/tauri.conf.json"))["version"]
+name = f"SessionScope_{version}_amd64.AppImage"
+src = f"src-tauri/target/release/bundle/appimage/{name}"
+out = f"release/v{version}"
+os.makedirs(out, exist_ok=True)
+for f in (src, src + ".sig"):
+    shutil.copy2(f, out)
+path = os.path.join(out, "latest.json")
+if os.path.exists(path):
+    latest = json.load(open(path, encoding="utf-8-sig"))
+else:
+    log = open("CHANGELOG.md", encoding="utf-8").read()
+    m = re.search(rf"^## {re.escape(version)}\s*$(.*?)(?=^## |\Z)", log, re.M | re.S)
+    if not m:
+        raise SystemExit(f"CHANGELOG.md has no '## {version}' section")
+    notes = m.group(1).strip()
+    open(os.path.join(out, "notes.md"), "w", encoding="utf-8").write(notes)
+    latest = {"version": version, "notes": notes,
+              "pub_date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "platforms": {}}
+if latest["version"] != version:
+    raise SystemExit(f"{path} is for {latest['version']}, not {version}")
+latest["platforms"]["linux-x86_64"] = {
+    "signature": open(src + ".sig").read().strip(),
+    "url": f"https://github.com/GreatDanish1026/SessionScope/releases/download/v{version}/{name}",
+}
+open(path, "w", encoding="utf-8").write(json.dumps(latest, indent=2, ensure_ascii=False) + "\n")
+print(f"Release files: {os.path.abspath(out)} ({', '.join(latest['platforms'])})")
+EOF
     else
         step "tauri build (no signing key: no updater artifacts)"
         npx tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'

@@ -2,6 +2,17 @@
 
 SessionScope shows the newest section once after it updates itself (Settings → About → What's new shows it again). Each section is also the release's notes on GitHub.
 
+## 2.0.0
+
+- **SessionScope on Linux (new):** an AppImage for 64-bit Linux, tested on Bazzite (Fedora, KDE Plasma on Wayland) with an NVIDIA card. It finds your Steam games, notices when one starts (Proton games too, matched by their Steam app id), records the session and shows the same summaries, trends and comparisons as on Windows. It runs in the tray, can start at login, sends desktop notifications and keeps itself up to date like the Windows version.
+- **Frames and overlay through a Vulkan layer:** on Linux SessionScope records frames with a small Vulkan layer that it sets up for your account, with no root needed. Turn it on per game with the Steam launch option `SESSIONSCOPE_LAYER=1 %command%`. It works for Proton games (DirectX 11 and 12 through DXVK and VKD3D-Proton) and native Vulkan games. The same layer draws the overlay inside the game, in SDR and HDR (HDR10 and scRGB), next to MangoHud if you use it. Tested with Resonance, The Sinking City 2, Cyberpunk 2077, Batman: Arkham Knight and STAGE TOUR.
+- **Linux readings:** NVIDIA cards through the driver (load, clocks, temperature, power, VRAM), and CPU temperature from the kernel's sensors with no setup. The overlay hotkey is set in your desktop's shortcut settings (Settings → Change in System Settings).
+- **Not on Linux (yet):** AMD and Intel GPU readings, stores other than Steam, PC checks, NVIDIA driver settings, RTSS, PC latency and DLSS Frame Generation counting.
+- **Loading left out of the stats:** loading that freezes the game while the graphics card sits idle no longer counts as stutter or pulls down the 1% low. Sessions you already have are re-scored once.
+- **The overlay's graph shows 5 seconds:** at any frame rate, so a spike stays in view for 5 seconds (it was the last 180 frames, half a second at 360 fps).
+- **Sharper covers:** cover art downloads at twice the resolution when downloads are allowed; saved covers are replaced once.
+- **Overlay fixes:** sharp spikes in the graph no longer show dark tips above and below the line.
+
 ## 1.6.0
 
 - **PC checks (new page):** Windows, BIOS and driver settings with a measurable effect on games, read without changing anything: Memory Integrity, SMT, hardware-accelerated GPU scheduling, Game Mode, Xbox Game Bar background recording, optimizations for windowed games (and which of your games still showed frames the slower copying way), power plan, Resizable BAR, the NVIDIA shader cache size, memory speed (XMP / EXPO) and the drives your games are on. Each says what it does, the trade-off, and opens the right Windows page. The one thing it can do itself is set the NVIDIA shader cache to unlimited.

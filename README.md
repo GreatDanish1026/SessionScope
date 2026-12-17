@@ -1,14 +1,14 @@
 # SessionScope
 
-Automatic game performance tracking for Windows. SessionScope runs in the tray, notices when a game starts, logs the whole session (frame times, CPU, GPU, temperatures, memory, latency) and shows summaries and trends per game. It also checks the Windows and driver settings that affect games, sets a game's NVIDIA driver settings without the NVIDIA app, and tests a change against your own sessions.
+Automatic game performance tracking for Windows and Linux. SessionScope runs in the tray, notices when a game starts, logs the whole session (frame times, CPU, GPU, temperatures, memory, latency) and shows summaries and trends per game. It also checks the Windows and driver settings that affect games, sets a game's NVIDIA driver settings without the NVIDIA app, and tests a change against your own sessions.
 
 ![Home](docs/screenshots/home.png)
 
-**Version 1.6.0.** Free and open source (MIT). Windows 10 / 11, 64-bit.
+**Version 2.0.0.** Free and open source (MIT). Windows 10 / 11, 64-bit, and 64-bit Linux (see [Linux](#linux)).
 
 ## Install
 
-Download `SessionScope_1.6.0_x64-setup.exe` from [Releases](https://github.com/GreatDanish1026/SessionScope/releases) and run it. It installs for your account only (no administrator prompt) and keeps itself up to date: new versions are offered in the sidebar and in Settings → About, and every update download is signature-checked before it installs. The installer itself is not code-signed yet, so Windows SmartScreen may ask you to confirm the first run (More info → Run anyway).
+Download `SessionScope_2.0.0_x64-setup.exe` from [Releases](https://github.com/GreatDanish1026/SessionScope/releases) and run it. It installs for your account only (no administrator prompt) and keeps itself up to date: new versions are offered in the sidebar and in Settings → About, and every update download is signature-checked before it installs. The installer itself is not code-signed yet, so Windows SmartScreen may ask you to confirm the first run (More info → Run anyway).
 
 On first start a short setup walks through:
 
@@ -18,6 +18,18 @@ On first start a short setup walks through:
 4. **In-game overlay** and **Start with Windows**.
 
 Uninstall from Windows Settings → Apps. The uninstaller asks whether to delete your sessions too (kept by default) and removes the CPU-temperature helper if it was set up.
+
+## Linux
+
+Download `SessionScope_2.0.0_amd64.AppImage` from [Releases](https://github.com/GreatDanish1026/SessionScope/releases), make it executable and run it. It needs no root and keeps itself up to date the same way. Tested on Bazzite (Fedora Atomic, KDE Plasma on Wayland) with an NVIDIA card; it needs glibc 2.38 or newer.
+
+- At start it installs its Vulkan layer for your account (`~/.local/share/sessionscope`, `~/.local/share/vulkan/implicit_layer.d`) and a menu entry. The layer records each game's frames and draws the overlay inside it, the way MangoHud does. It only loads into games started with the Steam launch option `SESSIONSCOPE_LAYER=1 %command%`.
+- Proton games (DirectX 11 and 12 through DXVK and VKD3D-Proton) and native Vulkan games are covered. HDR games keep the overlay's colours (HDR10 and scRGB); Proton games need `PROTON_ENABLE_WAYLAND=1 PROTON_ENABLE_HDR=1` and Proton-GE or another Proton that supports them for HDR.
+- Games come from Steam. Proton games are matched by their Steam app id.
+- NVIDIA cards are read through the driver (NVML); AMD and Intel GPUs are not read yet. CPU temperature comes from the kernel's sensors (`k10temp`, `zenpower`, `coretemp`) with no setup.
+- The overlay hotkey is a desktop shortcut (XDG GlobalShortcuts): your desktop asks once, and you change it in its shortcut settings.
+- Windows-only: PC checks, NVIDIA driver settings, RTSS, PC latency and DLSS Frame Generation counting (both come from PresentMon).
+- Data is in `~/.local/share/com.greatdanish.sessionscope/`.
 
 ## How detection works
 
@@ -123,6 +135,8 @@ Requirements: Rust (stable), Node.js 20+, WebView2 (part of Windows 11), Visual 
 .\build.ps1 -Release   # release build + installer
 ```
 
+On Linux, `build.sh` does the same (Rust, Node.js, a C++ compiler, the Vulkan headers, glslang, and WebKitGTK 4.1 development files): `./build.sh` (debug), `./build.sh --test`, `./build.sh --release` (the Vulkan layer in `linux-layer`, then the AppImage; signed with `~/.tauri/sessionscope.key` when it exists, with the AppImage, its signature and `latest.json` in `release/v<version>`).
+
 ## Data
 
 Sessions are stored in `%LOCALAPPDATA%\com.greatdanish.sessionscope\sessionscope.db` (SQLite). Schema changes are applied automatically on start; a database from a newer version is refused rather than modified.
@@ -139,4 +153,4 @@ Dark surfaces with a validated, colour-blind-safe series palette; each metric ke
 
 ## Credits
 
-Frame capture uses [PresentMon](https://github.com/GameTechDev/PresentMon) 2.5.1 by Intel (MIT). CPU temperature uses the [PawnIO](https://github.com/namazso/PawnIO.Modules) modules by namazso (LGPL-2.1, unmodified). The in-game overlay uses [Dear ImGui](https://github.com/ocornut/imgui) 1.92.5 by Omar Cornut (MIT) and [MinHook](https://github.com/TsudaKageyu/minhook) by Tsuda Kageyu (BSD-2-Clause). Built with Tauri, React, uPlot, SQLite and Lucide icons.
+Frame capture uses [PresentMon](https://github.com/GameTechDev/PresentMon) 2.5.1 by Intel (MIT). CPU temperature uses the [PawnIO](https://github.com/namazso/PawnIO.Modules) modules by namazso (LGPL-2.1, unmodified). The in-game overlay uses [Dear ImGui](https://github.com/ocornut/imgui) 1.92.5 by Omar Cornut (MIT) and [MinHook](https://github.com/TsudaKageyu/minhook) by Tsuda Kageyu (BSD-2-Clause). On Linux the overlay uses Dear ImGui's Vulkan backend and the [Inter](https://rsms.me/inter/) font by Rasmus Andersson (SIL OFL 1.1), and the hotkey uses [ashpd](https://github.com/bilelmoussaoui/ashpd) (MIT). Built with Tauri, React, uPlot, SQLite and Lucide icons.
