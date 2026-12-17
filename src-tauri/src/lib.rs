@@ -992,6 +992,19 @@ pub fn run() {
             ));
             let settings = shell::load_settings(&conn);
             let overlay_settings = overlay::load_settings(&conn);
+            // Before the monitor: it checks for the layer when it starts.
+            #[cfg(target_os = "linux")]
+            {
+                match platform::install::layer(app.handle()) {
+                    Ok(what) => log.line(format!("Vulkan layer: {what}")),
+                    Err(e) => log.line(format!("Vulkan layer not installed: {e}")),
+                }
+                match platform::install::desktop_entry() {
+                    Ok(Some(what)) => log.line(format!("Desktop entry: {what}")),
+                    Ok(None) => {}
+                    Err(e) => log.line(format!("Desktop entry not written: {e}")),
+                }
+            }
             let monitor = Monitor::start(app.handle().clone(), db_path.clone(), log.clone());
             app.manage(monitor);
 

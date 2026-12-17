@@ -15,6 +15,27 @@ This branch, `linux`, is the start of a Linux version. The maintainer dual-boots
 - Show the maintainer results from real runs (logs, readings) rather than assuming code works. They test games themselves and report back.
 - End a turn with one question only when the next decision is theirs.
 
+## Back on Windows: checklist (written 2026-12-17)
+
+The Windows build was last checked at 6a1dcd9 (the platform split). Since then the `linux` branch changed shared code that has only been compiled for Windows from Linux (`cargo check --tests --target x86_64-pc-windows-gnu`, clean), never built with MSVC or run. Before switching: the Linux side pushes `linux` (ask first); on Windows, `git pull`. Then, in order:
+
+1. **Build and test.** `.\build.ps1 -Test` (on Linux 138 in all, the live-hardware ones ignored; Windows must pass all of its own) and `.\build.ps1` (debug). No new warnings: `framestats::recent_frames` is now `#[cfg(test)]`; ashpd, tokio and futures-util are Linux-only dependencies and must not appear in the Windows build.
+2. **The in-game overlay DLL** (`overlay-hook/src/draw.cpp` changed in 2700b82, 9a45689; build.ps1 rebuilds the DLL). In a DX11 and a DX12 game with "Draw the overlay inside the game" on:
+   - draws at all, in Segoe UI as before (`DrawSetup()` with no fonts loads Segoe from `C:\Windows\Fonts`);
+   - memory row: "VRAM 14.3 / 16 GB" with spaces, RAM at the right edge, 8px apart (the tighter forms are only for wider fonts);
+   - graph: no dark spike tips above / below sharp spikes (segments with round joins now);
+   - top-center layout, three sizes;
+   - HDR (scRGB and HDR10) unchanged: `hdr.cpp` wasn't touched, `overlay.cpp` only passes no DXGI format now.
+3. **The graph shows 5 s** (33db96c, shared `SessionFrames::graph`): in the desktop overlay window and the DLL, a spike should stay visible for 5 s at any frame rate; the dashed median sits a little higher than before (median of slice maxima).
+4. **Hotkey** (moved verbatim to `platform/windows/hotkey.rs` in 3781709): registered at start ("Overlay hotkey ... unavailable" only if taken), changing it in Settings works and an unusable one is refused with the old kept, a hotkey taken by another app is claimed once free (`reclaim`, every 5 s), Settings shows the editable field (not "Change in System Settings").
+5. **Start with Windows** (`platform::autostart::LABEL`): the tray item and log lines still say "Start with Windows"; Settings and setup unchanged.
+6. **Frontend on Windows** (`src/lib/platform.js`: `isLinux` must be false in WebView2): sidebar has PC checks; Settings shows "Inside games", RTSS (with RTSS running), the notification row ("A Windows notification"), Startup "Start with Windows", the Windows GPU / CPU temperature / capture texts and the Windows credits (PresentMon, PawnIO, MinHook); a game page has "Draw the overlay inside the game" with its switch; first-run setup unchanged (`Setup.jsx`).
+7. **Capture and matching**: PresentMon capture moved verbatim to `platform/windows/capture.rs` (b51df58); matching got `match_launched` (f45b968) and path splitting on both separators; covers now download at 600x900 when allowed (90e78c3, setting `art_covers_2x`). Play one game: session starts, frames, setup line, cover.
+8. **Installer**: `.\build.ps1 -Release` (signed): the NSIS bundle should hold the same files as 1.6.0's; `tauri.linux.conf.json` (layer resources) must not apply on Windows.
+9. Also: `overlay-hook/third_party/imgui/VERSIONS.txt` should mention `imgui_impl_vulkan` (v1.92.5, used by the Linux layer only); and decide how Linux AppImage releases get signed (the key stays out of the repository; build.sh looks for `~/.tauri/sessionscope.key`).
+
+Write down what passed here, then pull the results back to Linux.
+
 ## Linux plan (agreed 2026-12-16)
 
 About half the Rust code is already platform-neutral: `analysis`, `db`, `framestats`, `compare`, `experiments`, `games`/`matcher`, `monitor`, `idle`, `export`, `retention`. The React frontend runs as it is in Tauri on Linux (WebKitGTK). What has to be replaced is the OS layer.
@@ -94,6 +115,12 @@ Order of work:
    - Next: the other games with and without MangoHud (part 6), then packaging (the AppImage, which also installs `com.greatdanish.sessionscope.desktop` for the portal).
 
 5. **Packaging** as an AppImage (Bazzite's system image is read-only; Tauri's updater supports AppImage).
+
+   **Done (2026-12-17), unsigned.** `./build.sh --release` in ssdev (the Linux counterpart of build.ps1; also `./build.sh` for a debug build and `--test`): `make -C linux-layer`, then `npx tauri build` (npm cache in `~/.cache/sessionscope-npm`). Signed with `~/.tauri/sessionscope.key` when that file exists; else `createUpdaterArtifacts` is turned off for the build. Output: `src-tauri/target/release/bundle/appimage/SessionScope_1.6.0_amd64.AppImage`, 114.5 MB (WebKitGTK and GStreamer inside); tauri-cli downloads linuxdeploy on the first build.
+   - `tauri.linux.conf.json` bundles the layer as resources (`layer/libSessionScopeLayer.so`, `sessionscope_layer.json.in`, Inter's licence), so `cargo build` on Linux needs `linux-layer/build/libSessionScopeLayer.so` to exist (build.sh makes it). Its `longDescription` replaces the Windows one.
+   - `platform/linux/install.rs`, run at startup **before the monitor starts** (it checks for the layer when it starts; the first version ran after it and frame capture stayed off until a restart): `layer` installs the library in `~/.local/share/sessionscope/lib64` and the manifest in `~/.local/share/vulkan/implicit_layer.d` (what `make install` does), only when the bytes changed, through a temporary file and a rename so a running game keeps the old file. `desktop_entry`, only from an AppImage (`$APPIMAGE`): `~/.local/share/applications/com.greatdanish.sessionscope.desktop` (Exec the AppImage, Categories=Game) and the 256 px icon under `icons/hicolor`. With that file the shortcut portal registers the app id (no more "App info not found"); KDE then made a new shortcut entry under SessionScope's name (the old nameless one from the debug runs can be deleted in System Settings).
+   - Tested on the host: fresh install into an empty `XDG_DATA_HOME` (library 755, manifest with the `$LIB` path), "up to date" with the same bytes, the AppImage itself ("library updated", "Desktop entry: written", entry valid), its window, menu entry, KDE shortcut Ctrl+Shift+F9, and Resonance (session 17: capture, overlay loaded at scale 3, hotkey toggles).
+   - Still to do: signing and the updater's `latest.json` for Linux (decide where the key lives), and a release on GitHub (ask first).
 
 Not coming to Linux: NVIDIA driver settings (NVAPI DRS), the Windows PC checks (Linux ones such as CPU governor, GameMode and Proton version can come later), RTSS, PC latency and DLSS frame generation counting (both come from PresentMon), and the Windows-only parts of the limit verdict. The layer could measure GPU time with timestamp queries later.
 

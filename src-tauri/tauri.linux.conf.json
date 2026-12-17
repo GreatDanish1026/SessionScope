@@ -2,6 +2,12 @@
   "bundle": {
     "targets": [
       "appimage"
-    ]
+    ],
+    "longDescription": "Automatic per-session game performance tracking: frame times through a Vulkan layer, CPU, GPU and temperatures, with summaries, trends and comparisons per game.",
+    "resources": {
+      "../linux-layer/build/libSessionScopeLayer.so": "layer/libSessionScopeLayer.so",
+      "../linux-layer/sessionscope_layer.json.in": "layer/sessionscope_layer.json.in",
+      "../linux-layer/third_party/inter/LICENSE.txt": "layer/Inter-LICENSE.txt"
+    }
   }
 }
