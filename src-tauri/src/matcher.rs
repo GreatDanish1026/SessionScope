@@ -205,12 +205,20 @@ impl Matcher {
         match path {
             Some(path) => {
                 let full = normalize_dir(path);
-                self.exact.get(&full).copied().or_else(|| {
+                let folder = || {
                     self.folders
                         .iter()
                         .find(|(dir, _, _)| full.starts_with(dir.as_str()))
                         .map(|(_, id, ignored)| (*id, *ignored))
-                })
+                };
+                match self.exact.get(&full).copied() {
+                    // A hidden game added by hand doesn't take the exe from a
+                    // library game whose folder holds it (a duplicate the user
+                    // hid when the store found the game too).
+                    Some((_, true)) => folder().filter(|(_, ignored)| !ignored).or(Some(self.exact[&full])),
+                    Some(hit) => Some(hit),
+                    None => folder(),
+                }
             }
             None => self.unique_exes.get(&exe.to_lowercase()).copied(),
         }
@@ -283,6 +291,24 @@ mod tests {
         assert_eq!(m.match_process("crs-handler.exe", Some(crs)), None);
         assert_eq!(m.match_process("ignored.exe", Some(Path::new(r"C:\Games\Ignored\ignored.exe"))), None);
         assert_eq!(m.match_process("notepad.exe", Some(Path::new(r"C:\Windows\notepad.exe"))), None);
+    }
+
+    #[test]
+    fn hidden_game_added_by_hand_leaves_the_exe_to_the_library_game() {
+        // The Last Caretaker: tracked by hand as "Voyage" from the prompt
+        // just before Steam's game was found, then hidden as a duplicate.
+        let exe = r"e:\steamlibrary\steamapps\common\voyage\voyage\binaries\win64\voyagesteam-win64-shipping.exe";
+        let mut manual = entry(56, r"E:\SteamLibrary\steamapps\common\Voyage\Voyage\Binaries\Win64", &[], true);
+        manual.exact_exe = Some(exe.into());
+        let steam_game = entry(57, r"E:\SteamLibrary\steamapps\common\Voyage", &["Voyage.exe"], false);
+        let m = Matcher::new(&[manual.clone(), steam_game.clone()]);
+        assert_eq!(m.match_process("VoyageSteam-Win64-Shipping.exe", Some(Path::new(exe))), Some(57));
+        // Hidden with no library game around it: still left out.
+        let m = Matcher::new(&[manual.clone()]);
+        assert_eq!(m.match_process("VoyageSteam-Win64-Shipping.exe", Some(Path::new(exe))), None);
+        // Hidden library game too: left out.
+        let m = Matcher::new(&[manual, IndexEntry { ignored: true, ..steam_game }]);
+        assert_eq!(m.match_process("VoyageSteam-Win64-Shipping.exe", Some(Path::new(exe))), None);
     }
 
     #[test]

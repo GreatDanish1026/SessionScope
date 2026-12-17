@@ -422,7 +422,7 @@ impl Worker {
 
             if live.is_empty() {
                 setup_scanner.forget();
-                self.look_for_games(&conn, &matcher, &cache, &mut telemetry, &mut detector, own_pid, now);
+                self.look_for_games(&mut conn, &mut matcher, &cache, &mut telemetry, &mut detector, own_pid, now);
             }
 
             self.publish(&matcher, &tracker, &sessions, &captures, now, sessions_changed);
@@ -596,8 +596,8 @@ impl Worker {
     #[allow(clippy::too_many_arguments)]
     fn look_for_games(
         &self,
-        conn: &Connection,
-        matcher: &Matcher,
+        conn: &mut Connection,
+        matcher: &mut Matcher,
         cache: &HashMap<u32, ProcInfo>,
         telemetry: &mut Telemetry,
         detector: &mut candidates::Detector,
@@ -620,6 +620,16 @@ impl Worker {
         let Some(candidate) = detector.tick(now, fg.as_ref(), gpu_3d) else { return };
         if games::is_marked_not_a_game(conn, std::path::Path::new(&candidate.path)) {
             return;
+        }
+        // A game installed since the last library scan isn't known yet: scan
+        // first, so it is logged as the store's game rather than offered (and
+        // added by hand as a duplicate).
+        if let Some(m) = self.scan(conn) {
+            *matcher = m;
+            if matcher.is_known(&candidate.exe, Some(std::path::Path::new(&candidate.path))) {
+                self.log.line(format!("{} belongs to a game the library scan just found", candidate.exe));
+                return;
+            }
         }
         self.log.line(format!("Unknown full-screen app using the GPU: {} ({}) - asking whether it is a game", candidate.exe, candidate.path));
         let title = format!("Track {} as a game?", candidate.name);
