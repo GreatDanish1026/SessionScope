@@ -325,6 +325,10 @@ struct OverlayView {
     rtss_running: bool,
     /// Names of the games drawn by the in-game overlay.
     in_game_names: Vec<String>,
+    /// The desktop binds the hotkey (Linux: the shortcut portal); Settings shows
+    /// `hotkey_bound` and opens the desktop's settings instead of editing it.
+    hotkey_desktop: bool,
+    hotkey_bound: Option<String>,
 }
 
 fn overlay_view(app: &tauri::AppHandle) -> OverlayView {
@@ -342,7 +346,13 @@ fn overlay_view(app: &tauri::AppHandle) -> OverlayView {
             )
         })
         .unwrap_or_default();
-    OverlayView { settings, rtss_running: rtss::running(), in_game_names }
+    OverlayView {
+        settings,
+        rtss_running: rtss::running(),
+        in_game_names,
+        hotkey_desktop: platform::hotkey::DESKTOP_OWNED,
+        hotkey_bound: platform::hotkey::bound(),
+    }
 }
 
 #[derive(Serialize)]
@@ -910,6 +920,12 @@ fn set_overlay_settings(
     Ok(overlay_view(&app))
 }
 
+/// Opens the desktop's settings for the overlay hotkey (where the desktop binds it).
+#[tauri::command]
+fn configure_overlay_hotkey(app: tauri::AppHandle) -> CmdResult<()> {
+    platform::hotkey::configure(&app).map_err(Into::into)
+}
+
 #[tauri::command]
 fn overlay_content_size(app: tauri::AppHandle, width: f64, height: f64) {
     overlay::set_content_size(&app, width, height);
@@ -1062,6 +1078,7 @@ pub fn run() {
             get_in_game_overlay,
             set_in_game_overlay,
             overlay_content_size,
+            configure_overlay_hotkey,
             get_game_detail,
             get_compare_options,
             get_whats_new,

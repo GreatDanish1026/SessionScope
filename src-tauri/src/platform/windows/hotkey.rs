@@ -4,6 +4,19 @@
 use tauri::AppHandle;
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
+/// SessionScope registers the hotkey itself: Settings edits it.
+pub const DESKTOP_OWNED: bool = false;
+
+/// Only where the desktop owns the binding.
+pub fn bound() -> Option<String> {
+    None
+}
+
+/// Only where the desktop owns the binding.
+pub fn configure(_app: &AppHandle) -> Result<(), String> {
+    Err("the hotkey is set in SessionScope's Settings".into())
+}
+
 /// Registers the hotkey at startup.
 pub fn start(app: &AppHandle, hotkey: &str) -> Result<(), String> {
     app.global_shortcut().register(hotkey).map_err(|e| e.to_string())

@@ -57,6 +57,7 @@ export const setRetention = (keepSessionsDays, keepTimelinesDays) =>
 
 export const getOverlaySettings = () => invoke("get_overlay_settings");
 export const setOverlaySettings = (settings) => invoke("set_overlay_settings", { settings });
+export const configureOverlayHotkey = () => invoke("configure_overlay_hotkey");
 export const getInGameOverlay = (gameId) => invoke("get_in_game_overlay", { gameId });
 export const setInGameOverlay = (gameId, on) => invoke("set_in_game_overlay", { gameId, on });
 

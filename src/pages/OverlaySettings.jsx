@@ -2,7 +2,7 @@ import { createContext, useContext, useId, useEffect, useLayoutEffect, useRef, u
 import { Keyboard } from "lucide-react";
 
 import OverlayPanel, { sampleData } from "../overlay/OverlayPanel";
-import { setOverlaySettings } from "../services/app";
+import { configureOverlayHotkey, setOverlaySettings } from "../services/app";
 
 /** The row a control sits in: its title names the control for screen readers. */
 const RowLabel = createContext(null);
@@ -81,6 +81,27 @@ function shortcutFrom(e) {
   const isFKey = /^F\d{1,2}$/.test(key);
   if (!mods.length && !isFKey) return { error: "Use at least one of Ctrl, Alt or Shift (or an F key)." };
   return { value: [...mods, key].join("+") };
+}
+
+// Linux: the desktop binds the hotkey (shortcut portal) and keeps the trigger it bound, so it is
+// shown here and changed in the desktop's shortcut settings.
+function DesktopHotkey({ bound, onError }) {
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <div className="flex items-center gap-2">
+        <span className="flex min-w-28 items-center justify-center gap-2 rounded-lg bg-[var(--color-raised)] px-3 py-2 text-sm font-medium text-[var(--color-ink)]">
+          <Keyboard size={15} />
+          {bound ?? "Not bound yet"}
+        </span>
+        <button
+          onClick={() => configureOverlayHotkey().catch((e) => onError(String(e)))}
+          className="rounded-lg bg-[var(--color-raised)] px-3 py-2 text-sm font-medium text-[var(--color-ink)] hover:bg-[var(--color-axis)]"
+        >
+          Change in System Settings
+        </button>
+      </div>
+    </div>
+  );
 }
 
 export function HotkeyField({ value, onChange }) {
@@ -243,9 +264,18 @@ export default function OverlaySettings({ view, onChanged }) {
         >
           <Toggle checked={s.enabled} onChange={(enabled) => save({ enabled })} />
         </Row>
-        <Row title="Hotkey" detail="Turns the overlay on and off from inside a game.">
-          <HotkeyField value={s.hotkey} onChange={(hotkey) => save({ hotkey })} />
-        </Row>
+        {view.hotkeyDesktop ? (
+          <Row
+            title="Hotkey"
+            detail="Turns the overlay on and off from inside a game. The desktop holds the shortcut: change it in its shortcut settings."
+          >
+            <DesktopHotkey bound={view.hotkeyBound} onError={setError} />
+          </Row>
+        ) : (
+          <Row title="Hotkey" detail="Turns the overlay on and off from inside a game.">
+            <HotkeyField value={s.hotkey} onChange={(hotkey) => save({ hotkey })} />
+          </Row>
+        )}
         <Row
           title="Layout"
           detail={s.corner.endsWith("center") ? "Centered positions always show one line." : undefined}
