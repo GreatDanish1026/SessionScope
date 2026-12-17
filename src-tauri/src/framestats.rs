@@ -23,6 +23,10 @@ pub const BUCKETS: usize = 2500; // 0 .. 250 ms; slower frames go to the overflo
 /// span (`graph`) at well over 1000 fps.
 pub const RECENT: usize = 8192;
 
+/// Frames of stuttering seconds kept for the session-end check for loading
+/// hitches (`idle::mark`), at most this many.
+pub const HITCH_FRAMES_MAX: usize = 100_000;
+
 /// A second whose median frame takes this long (under 10 fps) is a loading
 /// screen, not gameplay.
 pub const LOADING_P50_MS: f64 = 100.0;
@@ -425,6 +429,9 @@ pub struct SessionFrames {
     display_pacing: bool,
     /// (wall ms, pacing ms) of the newest frames, for the overlay.
     recent: VecDeque<(i64, f32)>,
+    /// Pacing of gameplay seconds with stutters, by the second's t_ms.
+    hitch_frames: HashMap<i64, Vec<f64>>,
+    hitch_frame_count: usize,
 }
 
 /// Arrival delay of frames (wall time a row arrived minus the time it maps
@@ -533,6 +540,8 @@ impl SessionFrames {
             main_chain: None,
             display_pacing: true,
             recent: VecDeque::with_capacity(RECENT),
+            hitch_frames: HashMap::new(),
+            hitch_frame_count: 0,
         }
     }
 
@@ -713,6 +722,10 @@ impl SessionFrames {
             self.stutters += sample.stutters as u64;
             self.play_frames += sample.frames as u64;
             self.play_ms += present_sum;
+            if sample.stutters > 0 && self.hitch_frame_count + pacing.len() <= HITCH_FRAMES_MAX {
+                self.hitch_frame_count += pacing.len();
+                self.hitch_frames.insert(sample.t_ms, pacing);
+            }
         }
         self.last_committed = Some((second, slow));
         self.pending.push(sample);
@@ -810,6 +823,12 @@ impl SessionFrames {
             self.commit(held, Some((second, p50 >= LOADING_P50_MS)));
         }
         self.held = Some((sample, pacing, present_sum));
+    }
+
+    /// Pacing of the gameplay seconds that had stutters (see `idle::mark`).
+    pub fn take_hitch_frames(&mut self) -> HashMap<i64, Vec<f64>> {
+        self.hitch_frame_count = 0;
+        std::mem::take(&mut self.hitch_frames)
     }
 
     pub fn take_samples(&mut self) -> Vec<SecondSample> {

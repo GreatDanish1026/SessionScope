@@ -10,11 +10,32 @@
 //! A run at the same cap gameplay sat at is a light scene, not a menu.
 //! Without heavier play to compare against nothing is marked, so a light game
 //! held at a cap all session keeps its numbers.
+//!
+//! Loading hitches: a game that keeps presenting while it loads (start-up,
+//! a menu leading into a level) freezes for a quarter second or more while
+//! its GPU sits idle. The second-by-second rule in `framestats` only catches
+//! loading screens whose median frame is slow, so these seconds are found
+//! here and stored as loading (`samples.loading = 1`): a freeze of at least
+//! `HITCH_MS` in a second where the GPU was under `HITCH_GPU_PCT` busy, and
+//! the stuttering seconds next to it or to a loading screen with the GPU
+//! under `JOIN_GPU_PCT` (a second where play starts partway shows more). A
+//! freeze with the GPU busy is a stutter in play (streaming, shader
+//! compiles) and stays.
+
+use std::collections::HashMap;
 
 use rusqlite::{params, Connection};
 
-/// Stored in `samples.loading` for menu / idle seconds (1 = loading screen).
+/// Stored in `samples.loading` for loading seconds.
+pub const LOADING: i64 = 1;
+/// Stored in `samples.loading` for menu / idle seconds.
 pub const IDLE: i64 = 2;
+
+const HITCH_MS: f64 = 250.0;
+const HITCH_GPU_PCT: f64 = 25.0;
+const JOIN_GPU_PCT: f64 = 35.0;
+/// Setting: stored sessions have been checked for loading hitches once.
+const HITCHES_DONE: &str = "loading_hitches_marked_2";
 
 const GPU_SHARE_MAX: f64 = 0.35;
 const MIN_RUN_S: usize = 30;
@@ -28,6 +49,8 @@ pub struct Second {
     pub fps: f64,
     pub p50_ms: f64,
     pub p99_ms: f64,
+    pub max_ms: f64,
+    pub stutters: i64,
     /// The game's own frame time with frame generation (on-screen frames
     /// come twice as often, the GPU's work is per game frame); None without.
     pub game_frame_ms: Option<f64>,
@@ -58,6 +81,34 @@ fn median(mut v: Vec<f64>) -> Option<f64> {
     }
     v.sort_by(f64::total_cmp);
     Some(v[v.len() / 2])
+}
+
+/// Which seconds (gameplay only, sorted by time) are loading hitches: a
+/// freeze with the GPU idle, spread to the stuttering idle seconds around it.
+/// `loading`: seconds already stored as loading screens, which spread too.
+pub fn find_loading(seconds: &[Second], loading: &[i64]) -> Vec<bool> {
+    let n = seconds.len();
+    let gpu_under = |s: &Second, pct: f64| s.gpu_pct.is_some_and(|g| g < pct);
+    let joins = |i: usize| seconds[i].stutters > 0 && gpu_under(&seconds[i], JOIN_GPU_PCT);
+    let beside_loading = |i: usize| loading.contains(&(seconds[i].t_s - 1)) || loading.contains(&(seconds[i].t_s + 1));
+    let seeds: Vec<usize> = (0..n)
+        .filter(|&i| (seconds[i].max_ms >= HITCH_MS && gpu_under(&seconds[i], HITCH_GPU_PCT)) || (joins(i) && beside_loading(i)))
+        .collect();
+    let mut out = vec![false; n];
+    for i in seeds {
+        out[i] = true;
+        let mut j = i;
+        while j > 0 && seconds[j - 1].t_s == seconds[j].t_s - 1 && joins(j - 1) {
+            j -= 1;
+            out[j] = true;
+        }
+        let mut j = i;
+        while j + 1 < n && seconds[j + 1].t_s == seconds[j].t_s + 1 && joins(j + 1) {
+            j += 1;
+            out[j] = true;
+        }
+    }
+    out
 }
 
 /// Which seconds (gameplay only, sorted by time) are menu / idle.
@@ -136,11 +187,31 @@ pub fn find(seconds: &[Second]) -> Vec<bool> {
     out
 }
 
-/// Finds menu / idle time in a stored session, marks it and re-scores the
-/// summary without it. Frames of a marked second come out of the histogram
-/// at its median and slowest frame: the pace in those seconds is flat, so the
-/// estimate is close. Returns the seconds marked.
-pub fn mark(conn: &Connection, session_id: i64) -> rusqlite::Result<usize> {
+/// Seconds `mark` left out.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Marked {
+    pub loading: usize,
+    pub idle: usize,
+}
+
+impl Marked {
+    pub fn total(&self) -> usize {
+        self.loading + self.idle
+    }
+}
+
+/// Frame times of single seconds, kept while the session ran
+/// (`SessionFrames::take_hitch_frames`): a marked second in it comes out of
+/// the histogram exactly.
+pub type ExactFrames = HashMap<i64, Vec<f64>>;
+
+/// Finds loading hitches and menu / idle time in a stored session, marks them
+/// and re-scores the summary without them. A marked second's frames come out
+/// of the histogram exactly when `exact` has them (keyed by the second's
+/// `t_ms`), else at its median and slowest frame: the pace in idle seconds is
+/// flat, so the estimate is close. `idle` false looks for loading hitches
+/// only. Returns the seconds marked.
+pub fn mark(conn: &Connection, session_id: i64, exact: &ExactFrames, idle: bool) -> rusqlite::Result<Marked> {
     type Row = (i64, i64, f64, f64, f64, f64, i64, Option<f64>, Option<f64>, Option<f64>, Option<f64>);
     let rows: Vec<Row> = {
         let mut stmt = conn.prepare(
@@ -162,22 +233,35 @@ pub fn mark(conn: &Connection, session_id: i64) -> rusqlite::Result<usize> {
             fps: r.2,
             p50_ms: r.3,
             p99_ms: r.4,
+            max_ms: r.5,
+            stutters: r.6,
             game_frame_ms: r.10,
             gpu_busy_ms: r.7,
             gpu_pct: r.8,
             process_cpu_pct: r.9,
         })
         .collect();
-    let idle = find(&seconds);
-    let marked = idle.iter().filter(|x| **x).count();
-    if marked == 0 {
-        return Ok(0);
+    let stored_loading: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT t_ms / 1000 FROM samples WHERE session_id = ?1 AND loading = ?2")?;
+        let rows = stmt.query_map(params![session_id, LOADING], |r| r.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let loading = find_loading(&seconds, &stored_loading);
+    let idle = if idle { find(&seconds) } else { vec![false; seconds.len()] };
+    // 0 play, else the value stored in `samples.loading`.
+    let kind: Vec<i64> = loading.iter().zip(&idle).map(|(&l, &i)| if l { LOADING } else if i { IDLE } else { 0 }).collect();
+    let marked = Marked {
+        loading: kind.iter().filter(|k| **k == LOADING).count(),
+        idle: kind.iter().filter(|k| **k == IDLE).count(),
+    };
+    if marked.total() == 0 {
+        return Ok(marked);
     }
-    for (r, _) in rows.iter().zip(&idle).filter(|(_, i)| **i) {
-        conn.execute("UPDATE samples SET loading = ?3 WHERE session_id = ?1 AND t_ms = ?2", params![session_id, r.0, IDLE])?;
+    for (r, k) in rows.iter().zip(&kind).filter(|(_, k)| **k != 0) {
+        conn.execute("UPDATE samples SET loading = ?3 WHERE session_id = ?1 AND t_ms = ?2", params![session_id, r.0, k])?;
     }
     let (mut frames, mut ms, mut stutters) = (0i64, 0.0f64, 0i64);
-    for (r, _) in rows.iter().zip(&idle).filter(|(_, i)| !**i) {
+    for (r, _) in rows.iter().zip(&kind).filter(|(_, k)| **k == 0) {
         frames += r.1;
         ms += r.1 as f64 * 1000.0 / r.2;
         stutters += r.6;
@@ -194,9 +278,14 @@ pub fn mark(conn: &Connection, session_id: i64) -> rusqlite::Result<usize> {
     let (low1, low01, p99) = match stored {
         Some((blob, count, sum)) => {
             let mut h = crate::framestats::Histogram::from_blob(&blob, count.max(0) as u64, sum);
-            for (r, _) in rows.iter().zip(&idle).filter(|(_, i)| **i) {
-                h.remove(r.5, 1);
-                h.remove(r.3, (r.1 - 1).max(0) as u64);
+            for (r, _) in rows.iter().zip(&kind).filter(|(_, k)| **k != 0) {
+                match exact.get(&r.0) {
+                    Some(frames) => frames.iter().for_each(|ms| h.remove(*ms, 1)),
+                    None => {
+                        h.remove(r.5, 1);
+                        h.remove(r.3, (r.1 - 1).max(0) as u64);
+                    }
+                }
             }
             conn.execute(
                 "UPDATE frame_histograms SET counts = ?2, overflow_count = ?3, overflow_sum_ms = ?4 WHERE session_id = ?1",
@@ -216,18 +305,39 @@ pub fn mark(conn: &Connection, session_id: i64) -> rusqlite::Result<usize> {
     Ok(marked)
 }
 
+fn session_ids(conn: &Connection) -> rusqlite::Result<Vec<i64>> {
+    let mut stmt = conn.prepare("SELECT DISTINCT session_id FROM samples WHERE frames IS NOT NULL")?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
+    rows.collect()
+}
+
 /// Marks menu / idle time in every stored session (sessions recorded before
 /// it was told apart).
 pub fn mark_all(conn: &Connection) -> rusqlite::Result<()> {
-    let ids: Vec<i64> = {
-        let mut stmt = conn.prepare("SELECT DISTINCT session_id FROM samples WHERE frames IS NOT NULL")?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
-        rows.collect::<Result<_, _>>()?
-    };
-    for id in ids {
-        mark(conn, id)?;
+    for id in session_ids(conn)? {
+        mark(conn, id, &ExactFrames::new(), true)?;
     }
     Ok(())
+}
+
+/// Once: marks loading hitches in the sessions stored before they were told
+/// apart (their frames are estimated). Returns (sessions changed, seconds).
+pub fn mark_loading_once(conn: &Connection) -> rusqlite::Result<Option<(usize, usize)>> {
+    if crate::games::get_setting::<bool>(conn, HITCHES_DONE) == Some(true) {
+        return Ok(None);
+    }
+    let (mut sessions, mut seconds) = (0, 0);
+    let tx = conn.unchecked_transaction()?;
+    for id in session_ids(&tx)? {
+        let n = mark(&tx, id, &ExactFrames::new(), false)?.loading;
+        if n > 0 {
+            sessions += 1;
+            seconds += n;
+        }
+    }
+    tx.commit()?;
+    let _ = crate::games::set_setting(conn, HITCHES_DONE, &true);
+    Ok(Some((sessions, seconds)))
 }
 
 #[cfg(test)]
@@ -235,11 +345,61 @@ mod tests {
     use super::*;
 
     fn play(t: i64) -> Second {
-        Second { t_s: t, fps: 80.0 + (t % 7) as f64, p50_ms: 12.5, p99_ms: 16.0, game_frame_ms: None, gpu_busy_ms: Some(12.0), gpu_pct: Some(95.0), process_cpu_pct: Some(80.0) }
+        Second { t_s: t, fps: 80.0 + (t % 7) as f64, p50_ms: 12.5, p99_ms: 16.0, max_ms: 17.0, stutters: 0, game_frame_ms: None, gpu_busy_ms: Some(12.0), gpu_pct: Some(95.0), process_cpu_pct: Some(80.0) }
     }
 
     fn menu(t: i64) -> Second {
-        Second { t_s: t, fps: 60.0, p50_ms: 16.7, p99_ms: 17.2, game_frame_ms: None, gpu_busy_ms: Some(3.0), gpu_pct: Some(20.0), process_cpu_pct: Some(30.0) }
+        Second { t_s: t, fps: 60.0, p50_ms: 16.7, p99_ms: 17.2, max_ms: 17.5, stutters: 0, game_frame_ms: None, gpu_busy_ms: Some(3.0), gpu_pct: Some(20.0), process_cpu_pct: Some(30.0) }
+    }
+
+    /// A second with a freeze of `max` ms and `stutters`, the GPU `gpu` % busy.
+    fn hitch(t: i64, max: f64, stutters: i64, gpu: Option<f64>) -> Second {
+        Second { max_ms: max, p99_ms: max, stutters, gpu_pct: gpu, gpu_busy_ms: None, ..play(t) }
+    }
+
+    #[test]
+    fn freeze_with_idle_gpu_is_loading() {
+        // The Sinking City 2 (session 21): start-up and a menu leading into play.
+        let mut s: Vec<Second> = (0..40).map(play).collect();
+        s[5] = hitch(5, 294.0, 10, Some(4.0));
+        s[6] = hitch(6, 403.0, 3, Some(1.0));
+        s[7] = hitch(7, 121.0, 4, Some(5.0));
+        s[8] = hitch(8, 111.0, 4, Some(12.0));
+        s[9] = hitch(9, 8.0, 0, Some(11.0)); // smooth: the stretch ends
+        s[20] = hitch(20, 96.0, 2, Some(12.0));
+        s[21] = hitch(21, 379.0, 2, Some(12.0));
+        s[22] = hitch(22, 19.0, 7, Some(96.0)); // play again: GPU busy
+        let l = find_loading(&s, &[]);
+        let marked: Vec<i64> = s.iter().zip(&l).filter(|(_, m)| **m).map(|(x, _)| x.t_s).collect();
+        assert_eq!(marked, vec![5, 6, 7, 8, 20, 21]);
+    }
+
+    #[test]
+    fn loading_screens_and_part_seconds_spread() {
+        // The Sinking City 2 (session 23): second 5 a loading screen (stored),
+        // 6 stutters with the GPU idle; 12-13 freezes, 14 starts play (27 %).
+        let mut s: Vec<Second> = (6..40).map(play).collect();
+        s[0] = hitch(6, 125.0, 4, Some(4.0));
+        s[6] = hitch(12, 483.0, 2, Some(12.0));
+        s[7] = hitch(13, 486.0, 7, Some(17.0));
+        s[8] = hitch(14, 118.0, 14, Some(27.0));
+        s[9] = hitch(15, 72.0, 1, Some(3.0));
+        s[10] = hitch(16, 21.0, 4, Some(96.0));
+        let l = find_loading(&s, &[5]);
+        let marked: Vec<i64> = s.iter().zip(&l).filter(|(_, m)| **m).map(|(x, _)| x.t_s).collect();
+        assert_eq!(marked, vec![6, 12, 13, 14, 15]);
+    }
+
+    #[test]
+    fn freeze_in_play_stays() {
+        let mut s: Vec<Second> = (0..40).map(play).collect();
+        // Resonance (session 12): a 254 ms freeze with the GPU at 98 %.
+        s[10] = hitch(10, 254.0, 1, Some(98.0));
+        // No GPU reading: nothing to tell it by.
+        s[20] = hitch(20, 500.0, 1, None);
+        // An idle GPU but no long freeze.
+        s[30] = hitch(30, 120.0, 3, Some(10.0));
+        assert!(find_loading(&s, &[]).iter().all(|m| !m));
     }
 
     #[test]
@@ -271,7 +431,7 @@ mod tests {
     #[test]
     fn light_scene_under_the_gameplay_cap_stays() {
         // Gameplay capped at 157 fps most of the time, the GPU fairly busy.
-        let capped = |t| Second { fps: 157.0, p50_ms: 6.37, p99_ms: 7.0, game_frame_ms: None, gpu_busy_ms: Some(4.6), gpu_pct: Some(70.0), process_cpu_pct: Some(21.0), t_s: t };
+        let capped = |t| Second { fps: 157.0, p50_ms: 6.37, p99_ms: 7.0, max_ms: 7.5, stutters: 0, game_frame_ms: None, gpu_busy_ms: Some(4.6), gpu_pct: Some(70.0), process_cpu_pct: Some(21.0), t_s: t };
         let mut s: Vec<Second> = (0..300).map(capped).collect();
         s.extend((300..360).map(|t| Second { gpu_busy_ms: Some(1.7), gpu_pct: Some(25.0), process_cpu_pct: Some(10.0), ..capped(t) }));
         assert!(find(&s).iter().all(|x| !x));
@@ -282,7 +442,7 @@ mod tests {
         // FG 2x: on screen every 8.3 ms, the game renders every 16.7 ms with
         // the GPU busy 15 ms. Busy against the on-screen frame reads 1.8 (full).
         // A menu without FG next to it is still found.
-        let play_fg = |t| Second { fps: 120.0 + (t % 7) as f64, p50_ms: 8.3, p99_ms: 10.0, game_frame_ms: Some(16.7), gpu_busy_ms: Some(15.0), gpu_pct: Some(97.0), process_cpu_pct: Some(60.0), t_s: t };
+        let play_fg = |t| Second { fps: 120.0 + (t % 7) as f64, p50_ms: 8.3, p99_ms: 10.0, max_ms: 11.0, stutters: 0, game_frame_ms: Some(16.7), gpu_busy_ms: Some(15.0), gpu_pct: Some(97.0), process_cpu_pct: Some(60.0), t_s: t };
         let mut s: Vec<Second> = (0..300).map(play_fg).collect();
         s.extend((300..360).map(menu));
         let idle = find(&s);
@@ -297,5 +457,32 @@ mod tests {
         let mut s: Vec<Second> = (0..300).map(play).collect();
         s.extend((300..400).map(|t| Second { fps: 40.0 + (t % 30) as f64, ..menu(t) }));
         assert!(find(&s).iter().all(|x| !x));
+    }
+}
+
+#[cfg(test)]
+mod real_db {
+    /// SS_DB=<copy> cargo test --lib loading_hitches_on_copy -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn loading_hitches_on_copy() {
+        let conn = crate::db::open(std::path::Path::new(&std::env::var("SS_DB").unwrap())).unwrap();
+        let read = |conn: &rusqlite::Connection| -> Vec<(i64, f64, f64, f64, i64, i64)> {
+            let mut stmt = conn
+                .prepare("SELECT id, avg_fps, low_1pct_fps, low_01pct_fps, stutter_count, loading_ms FROM sessions WHERE avg_fps IS NOT NULL ORDER BY id")
+                .unwrap();
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).unwrap();
+            rows.map(|r| r.unwrap()).collect()
+        };
+        let before = read(&conn);
+        println!("{:?}", super::mark_loading_once(&conn).unwrap());
+        for (b, a) in before.iter().zip(read(&conn)) {
+            if (b.1, b.2, b.4, b.5) != (a.1, a.2, a.4, a.5) {
+                println!(
+                    "session {}: avg {:.1} -> {:.1}, 1% {:.1} -> {:.1}, 0.1% {:.1} -> {:.1}, stutters {} -> {}, loading {} -> {} s",
+                    b.0, b.1, a.1, b.2, a.2, b.3, a.3, b.4, a.4, b.5 / 1000, a.5 / 1000
+                );
+            }
+        }
     }
 }

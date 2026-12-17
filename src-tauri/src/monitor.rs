@@ -264,6 +264,13 @@ impl Worker {
         if recovered > 0 {
             self.log.line(format!("Marked {recovered} unfinished session(s) as interrupted"));
         }
+        match crate::idle::mark_loading_once(&conn) {
+            Ok(Some((sessions, seconds))) => {
+                self.log.line(format!("Loading hitches: {seconds} second(s) in {sessions} stored session(s) left out"))
+            }
+            Ok(None) => {}
+            Err(e) => self.log.line(format!("Could not check stored sessions for loading hitches: {e}")),
+        }
         let capture_source = match crate::capture::source(&self.app) {
             Ok(source) => Some(source),
             Err(e) => {
@@ -719,20 +726,23 @@ impl Worker {
                 if let Some(mut cap) = captures.remove(&game_id) {
                     cap.stop();
                     let mut timing = None;
+                    let mut hitch_frames = crate::idle::ExactFrames::new();
                     if let Ok(mut frames) = cap.frames.lock() {
                         frames.close_all();
                         let rest = frames.take_samples();
                         cap.pending_frames.extend(rest);
                         timing = Some(frames.timing_report());
+                        hitch_frames = frames.take_hitch_frames();
                     }
                     self.flush(conn, &mut cap, session_id);
                     if let Some(summary) = self.save_summaries(conn, &cap, session_id) {
-                        // Menus / idle time out of the summary (re-scores the stored session).
-                        let idle = crate::idle::mark(conn, session_id).unwrap_or_else(|e| {
-                            self.log.line(format!("Could not check for menu / idle time: {e}"));
-                            0
+                        // Loading hitches and menus / idle time out of the summary
+                        // (re-scores the stored session).
+                        let marked = crate::idle::mark(conn, session_id, &hitch_frames, true).unwrap_or_else(|e| {
+                            self.log.line(format!("Could not check for loading / menu / idle time: {e}"));
+                            crate::idle::Marked::default()
                         });
-                        let summary = if idle > 0 { games::rescored_summary(conn, session_id, summary) } else { summary };
+                        let summary = if marked.total() > 0 { games::rescored_summary(conn, session_id, summary) } else { summary };
                         if let Err(e) = games::save_latency_summary(conn, session_id) {
                             self.log.line(format!("Could not save latency: {e}"));
                         }
@@ -749,8 +759,11 @@ impl Worker {
                             if summary.late_frames > 0 {
                                 self.log.line(format!("  {} frame(s) arrived after their second closed, left out", summary.late_frames));
                             }
-                            if idle > 0 {
-                                self.log.line(format!("  Menu or idle: {idle} s left out of the stats"));
+                            if marked.loading > 0 {
+                                self.log.line(format!("  Loading hitches: {} s left out of the stats", marked.loading));
+                            }
+                            if marked.idle > 0 {
+                                self.log.line(format!("  Menu or idle: {} s left out of the stats", marked.idle));
                             }
                             if let Some(report) = timing {
                                 self.log.line(format!("  Frame timing: {report}"));
