@@ -897,15 +897,11 @@ fn set_overlay_settings(
     state: tauri::State<'_, AppState>,
     settings: overlay::OverlaySettings,
 ) -> CmdResult<OverlayView> {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
     let settings = settings.clean();
     let current = app.state::<overlay::Overlay>().settings();
     if settings.hotkey != current.hotkey {
-        let shortcuts = app.global_shortcut();
-        shortcuts
-            .register(settings.hotkey.as_str())
+        platform::hotkey::change(&app, &current.hotkey, &settings.hotkey)
             .map_err(|e| format!("Cannot use {} as the overlay hotkey: {e}", settings.hotkey))?;
-        let _ = shortcuts.unregister(current.hotkey.as_str());
     }
     with_db(&state, |conn| overlay::save_settings(conn, &settings))?;
     if let Ok(mut s) = app.state::<overlay::Overlay>().settings.lock() {
@@ -1015,12 +1011,9 @@ pub fn run() {
             app.manage(AppState { db: Mutex::new(conn), db_path, data_dir, log });
 
             shell::create_tray(app.handle(), settings)?;
-            {
-                use tauri_plugin_global_shortcut::GlobalShortcutExt;
+            if let Err(e) = platform::hotkey::start(app.handle(), &overlay_settings.hotkey) {
                 let state = app.state::<AppState>();
-                if let Err(e) = app.global_shortcut().register(overlay_settings.hotkey.as_str()) {
-                    state.log.line(format!("Overlay hotkey {} unavailable: {e}", overlay_settings.hotkey));
-                }
+                state.log.line(format!("Overlay hotkey {} unavailable: {e}", overlay_settings.hotkey));
             }
             overlay::init(app.handle(), overlay_settings);
             {

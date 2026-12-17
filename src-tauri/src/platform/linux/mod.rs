@@ -16,3 +16,4 @@ pub mod window;
 pub mod ingame;
 pub mod sensors;
 pub mod capture;
+pub mod hotkey;

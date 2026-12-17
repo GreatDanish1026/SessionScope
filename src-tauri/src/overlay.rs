@@ -320,9 +320,7 @@ struct InGame {
 /// A hotkey another program held when SessionScope started (or that was freed
 /// since) is taken over once it is free.
 fn claim_hotkey(app: &AppHandle, hotkey: &str) {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
-    let shortcuts = app.global_shortcut();
-    if !shortcuts.is_registered(hotkey) && shortcuts.register(hotkey).is_ok() {
+    if crate::platform::hotkey::reclaim(app, hotkey) {
         log_line(app, format!("Overlay hotkey {hotkey} registered"));
     }
 }

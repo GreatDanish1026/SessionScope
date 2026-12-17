@@ -53,6 +53,11 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The overlay hotkey through the XDG GlobalShortcuts portal (Wayland has no global key grabs);
+# 0.11 shares zbus 5 with the rest of the tree.
+ashpd = { version = "0.11", default-features = false, features = ["tokio"] }
+futures-util = { version = "0.3", default-features = false }
+tokio = { version = "1", features = ["sync", "macros"] }
 # mmap and CLOCK_MONOTONIC for the Vulkan layer's shared memory.
 libc = "0.2"
 
