@@ -217,7 +217,11 @@ fn run(app: AppHandle) {
                     Err(_) => (None, Vec::new()),
                 };
                 // The game's monitor, read while the game is in front (kept otherwise).
-                let screen = if visible { fg.and_then(|(hwnd, _)| monitor_scale(&app, hwnd)) } else { None };
+                let screen = if visible {
+                    fg.and_then(|(hwnd, _)| monitor_scale(&app, hwnd)).or_else(|| desktop_scale(&app))
+                } else {
+                    None
+                };
                 let figures = Figures {
                     visible,
                     fps: rate.map(|r| r.0),
@@ -369,7 +373,10 @@ fn tick_in_game(
         });
     }
     let Some(state) = slot.as_mut() else { return false };
-    if screen.is_some() {
+    if screen.is_some() && screen != state.screen {
+        if let Some((scale, height)) = screen {
+            log_line(app, format!("    In-game overlay: display scale {scale}, screen height {height}"));
+        }
         state.screen = screen;
     }
     if let Some((scale, height)) = state.screen {
@@ -467,6 +474,17 @@ fn monitor_scale(app: &AppHandle, hwnd: isize) -> Option<(f64, u32)> {
         .find(|m| m.position().x == left && m.position().y == top)
         .map(|m| m.scale_factor())?;
     Some((scale, (bottom - top).max(0) as u32))
+}
+
+/// Without a foreground window (Wayland doesn't say which window is in front),
+/// the primary monitor's scale and height, so the in-game overlay is drawn at
+/// the desktop's size as on Windows. None on Windows: it reads the game's monitor.
+fn desktop_scale(app: &AppHandle) -> Option<(f64, u32)> {
+    if !win::IN_GAME_ALWAYS {
+        return None;
+    }
+    let m = app.primary_monitor().ok().flatten().or_else(|| app.available_monitors().ok()?.into_iter().next())?;
+    Some((m.scale_factor(), m.size().height))
 }
 
 /// Moves the overlay to its corner of the game's monitor and keeps it topmost.

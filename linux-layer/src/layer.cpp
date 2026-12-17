@@ -298,6 +298,13 @@ ss::Panel overlay_panel() {
         static bool made = false;
         if (!made) {
             SampleBlock(sample);
+            // SESSIONSCOPE_OVERLAY_CORNER=0..5 (top-left, top-center, top-right, bottom-...),
+            // SESSIONSCOPE_OVERLAY_LAYOUT=0 full / 1 compact, SESSIONSCOPE_OVERLAY_SIZE=0..2.
+            const std::string corner = env("SESSIONSCOPE_OVERLAY_CORNER"), layout = env("SESSIONSCOPE_OVERLAY_LAYOUT"),
+                              size = env("SESSIONSCOPE_OVERLAY_SIZE");
+            if (!corner.empty()) sample.corner = uint8_t(atoi(corner.c_str()));
+            if (!layout.empty()) sample.layout = uint8_t(atoi(layout.c_str()));
+            if (!size.empty()) sample.size = uint8_t(atoi(size.c_str()));
             made = true;
         }
         p.visible = test == "1" || (now_ns() / 1000000000ull) % 2 == 0;

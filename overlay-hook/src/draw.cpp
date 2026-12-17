@@ -273,12 +273,13 @@ Item GapItem(float w) { Item it{Item::Gap}; it.w = w; return it; }
 Item BarItem(float v, ImU32 c, float w = 54) { Item it{Item::Bar}; it.value = v; it.color = c; it.w = w; it.h = 5; return it; }
 Item GradItem() { Item it{Item::Grad}; it.w = 6; return it; }
 
-// "9.3 / 16" + GB, as Memory() in the page: total whole GB from 10 GB up.
-void MemoryItems(std::vector<Item>& out, float used, float total, float size, bool unit_gap = true) {
+// "9.3 / 16" + GB, as Memory() in the page: total whole GB from 10 GB up. `tight` drops the
+// spaces around the slash, for a row that would not fit otherwise.
+void MemoryItems(std::vector<Item>& out, float used, float total, float size, bool unit_gap = true, bool tight = false) {
     std::string s = Gb(used);
     if (!std::isnan(total)) {
         const float t = total / 1024.0f;
-        s += " / " + (t >= 10 ? Num(std::round(t)) : Num(t, 1));
+        s += (tight ? "/" : " / ") + (t >= 10 ? Num(std::round(t)) : Num(t, 1));
     }
     out.push_back(TextItem(Semibold(size), s));
     if (unit_gap) out.push_back(GapItem(2));
@@ -426,8 +427,13 @@ void DrawGraph(ImDrawList* dl, ImVec2 a, float w, float h, const Block& d, int c
     // Dark halo, then the line.
     std::vector<ImVec2> pts(n);
     for (int i = 0; i < n; ++i) pts[i] = ImVec2(X(i), Y(f[i]));
-    dl->AddPolyline(pts.data(), n, IM_COL32(0, 0, 0, 153), ImDrawFlags_None, 4 * g_px);
-    dl->AddPolyline(pts.data(), n, kFrame, ImDrawFlags_None, 2 * g_px);
+    // Segments with round joins: AddPolyline's mitred joins stick out far past a sharp spike.
+    auto stroke = [&](ImU32 c, float t) {
+        for (int i = 0; i + 1 < n; ++i) dl->AddLine(pts[i], pts[i + 1], c, t);
+        for (int i = 1; i + 1 < n; ++i) dl->AddCircleFilled(pts[i], t * 0.5f, c, 8);
+    };
+    stroke(IM_COL32(0, 0, 0, 153), 4 * g_px);
+    stroke(kFrame, 2 * g_px);
     // Spikes.
     for (int i = 0; i < n; ++i)
         if (f[i] > mid * 2.5f && f[i] > mid + 10) {
@@ -637,20 +643,29 @@ void DrawFrame(float width, float height, const Block& d) {
             hw_gap();
         }
         if (d.show & Memory) {
-            Row r;
-            r.items.push_back(DotItem(kVram));
-            r.items.push_back(GapItem(8));
-            r.items.push_back(LabelColumn("VRAM"));
-            r.items.push_back(GapItem(8));
-            MemoryItems(r.items, v[VramUsedMb], v[VramTotalMb], 12);
-            // RAM is pushed to the right edge when drawn.
-            r.items.push_back(GapItem(-1));  // marker: right-aligned group follows
-            r.items.push_back(DotItem(kRam));
-            r.items.push_back(GapItem(6));
-            r.items.push_back(TextItem(Label(), "RAM"));
-            r.items.push_back(GapItem(6));
-            MemoryItems(r.items, v[RamUsedMb], v[RamTotalMb], 12);
-            ShrinkToFit(r, 232);
+            // VRAM on the left, RAM pushed to the right edge when drawn, at least 8px apart. Inter
+            // (the Linux layer's font) is wider than Segoe UI: a row that would not fit drops the
+            // spaces around the slashes, then takes the numbers 1px smaller.
+            auto build = [&](bool tight, float size) {
+                Row r;
+                r.items.push_back(DotItem(kVram));
+                r.items.push_back(GapItem(8));
+                r.items.push_back(LabelColumn("VRAM"));
+                r.items.push_back(GapItem(8));
+                MemoryItems(r.items, v[VramUsedMb], v[VramTotalMb], size, true, tight);
+                r.items.push_back(GapItem(-1));  // marker: right-aligned group follows
+                r.items.push_back(DotItem(kRam));
+                r.items.push_back(GapItem(6));
+                r.items.push_back(TextItem(Label(), "RAM"));
+                r.items.push_back(GapItem(6));
+                MemoryItems(r.items, v[RamUsedMb], v[RamTotalMb], size, true, tight);
+                ShrinkToFit(r, 232 - 8 - 1);  // the marker counts -1px
+                return r;
+            };
+            auto fits = [&](const Row& r) { return RowWidth(r) / g_px + 8 + 1 <= 232.01f; };
+            Row r = build(false, 12);
+            if (!fits(r)) r = build(true, 12);
+            if (!fits(r)) r = build(true, 11);
             card.rows.push_back(r);
             hw_gap();
         }
