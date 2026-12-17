@@ -19,8 +19,9 @@ pub const BUCKET_MS: f64 = 0.1;
 /// Without frames for this long, seconds close by the clock.
 pub const QUIET_MS: i64 = 10_000;
 pub const BUCKETS: usize = 2500; // 0 .. 250 ms; slower frames go to the overflow total
-/// Frames kept for the live overlay's frame-time graph.
-pub const RECENT: usize = 600;
+/// Frames kept for the live overlay's frame-time graph: enough for its time
+/// span (`graph`) at well over 1000 fps.
+pub const RECENT: usize = 8192;
 
 /// A second whose median frame takes this long (under 10 fps) is a loading
 /// screen, not gameplay.
@@ -593,9 +594,39 @@ impl SessionFrames {
     }
 
     /// Newest pacing frame times (oldest first), at most `max`.
+    #[cfg(test)]
     pub fn recent_frames(&self, max: usize) -> Vec<f32> {
         let skip = self.recent.len().saturating_sub(max);
         self.recent.iter().skip(skip).map(|(_, ms)| *ms).collect()
+    }
+
+    /// The newest `span_ms` of pacing frames in `buckets` equal slices of time
+    /// (oldest first), each the slowest frame in it, so a spike stays on the graph
+    /// for the whole span whatever the frame rate. Times are frame intervals added
+    /// up back from the newest frame; a frame longer than a slice fills every slice
+    /// it covers. Fewer than `buckets` while less than the span has been seen.
+    pub fn graph(&self, span_ms: f64, buckets: usize) -> Vec<f32> {
+        let width = span_ms / buckets as f64;
+        let mut out: Vec<f32> = Vec::with_capacity(buckets);
+        let mut back = 0.0; // ms from the newest frame to the end of this one
+        for (_, ms) in self.recent.iter().rev() {
+            if back >= span_ms {
+                break;
+            }
+            // Slices from where the frame ends (nearer now) to where it starts.
+            let first = (back / width) as usize;
+            back += *ms as f64;
+            let last = ((back / width).ceil() as usize).saturating_sub(1).clamp(first, buckets - 1);
+            for b in first..=last {
+                if b == out.len() {
+                    out.push(*ms);
+                } else {
+                    out[b] = out[b].max(*ms);
+                }
+            }
+        }
+        out.reverse();
+        out
     }
 
     /// Live FPS and median frame time over the newest second of frames;
@@ -1235,5 +1266,39 @@ mod tests {
         }
         let sum = sf.summary();
         println!("presented {} generated {} avg {:?}", sum.frames_presented, sum.frames_generated, sum.avg_fps);
+    }
+
+    #[test]
+    fn graph_keeps_the_slowest_frame_per_slice() {
+        let mut s = SessionFrames::new(0);
+        // 4 s at 100 fps (10 ms), one 50 ms spike, then 1 s more at 10 ms.
+        let mut t = 0.0;
+        let mut push = |s: &mut SessionFrames, ms: f64| {
+            t += ms;
+            s.push(frame(1, "game", t, ms), t as i64);
+        };
+        for _ in 0..400 {
+            push(&mut s, 10.0);
+        }
+        push(&mut s, 50.0);
+        for _ in 0..100 {
+            push(&mut s, 10.0);
+        }
+        // 5 s in 100 slices of 50 ms: 5 frames each, the spike exactly one slice.
+        let g = s.graph(5_000.0, 100);
+        assert_eq!(g.len(), 100);
+        assert_eq!(g.iter().filter(|ms| **ms == 50.0).count(), 1, "{g:?}");
+        assert_eq!(g[100 - 21], 50.0, "1 s of frames after it: 20 slices");
+        assert!(g.iter().all(|ms| *ms == 10.0 || *ms == 50.0));
+        // A frame longer than a slice fills each slice it covers.
+        push(&mut s, 120.0);
+        let g = s.graph(5_000.0, 100);
+        assert_eq!(&g[97..], &[120.0, 120.0, 120.0], "120 ms over 50 ms slices");
+        // Less history than the span: only the slices seen.
+        let mut short = SessionFrames::new(0);
+        for i in 1..=10 {
+            short.push(frame(1, "game", i as f64 * 10.0, 10.0), i * 10);
+        }
+        assert_eq!(short.graph(5_000.0, 100).len(), 2);
     }
 }

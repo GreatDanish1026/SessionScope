@@ -22,7 +22,9 @@ use crate::rtss;
 pub const LABEL: &str = "overlay";
 const SETTINGS_KEY: &str = "overlay_settings";
 const TICK: Duration = Duration::from_millis(100);
+/// The frame-time graph: the newest 5 s in 180 points, each the slowest frame in its slice.
 const GRAPH_FRAMES: usize = 180;
+const GRAPH_SPAN_MS: f64 = 5_000.0;
 const MARGIN: i32 = 16;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -211,7 +213,7 @@ fn run(app: AppHandle) {
                 let fg = foreground_window();
                 let visible = settings.enabled && (win::IN_GAME_ALWAYS || fg.is_some_and(|(_, pid)| pid == game.pid));
                 let (rate, recent) = match frames.lock() {
-                    Ok(f) => (f.live_rate(games::now_ms()), f.recent_frames(GRAPH_FRAMES)),
+                    Ok(f) => (f.live_rate(games::now_ms()), f.graph(GRAPH_SPAN_MS, GRAPH_FRAMES)),
                     Err(_) => (None, Vec::new()),
                 };
                 // The game's monitor, read while the game is in front (kept otherwise).
@@ -257,7 +259,7 @@ fn run(app: AppHandle) {
                                 shown = true;
                             }
                             let (rate, recent) = match frames.lock() {
-                                Ok(f) => (f.live_rate(games::now_ms()), f.recent_frames(GRAPH_FRAMES)),
+                                Ok(f) => (f.live_rate(games::now_ms()), f.graph(GRAPH_SPAN_MS, GRAPH_FRAMES)),
                                 Err(_) => (None, Vec::new()),
                             };
                             let data = OverlayData {
