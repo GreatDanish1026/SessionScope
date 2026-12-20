@@ -47,7 +47,7 @@ Write down what passed here, then pull the results back to Linux.
 8. Passed: a signed build (the `.sig` was made; release\v1.6.0 untouched) holds the same 12 files as the 1.6.0 installer, with no layer resources.
 9. VERSIONS.txt now mentions `imgui_impl_vulkan`. AppImage signing: decided on Linux the same day (Next steps 4).
 
-## Next steps (written 2026-12-17, after the Linux game tests)
+## Next steps (written 2026-12-17, after the Linux game tests; updated 2026-12-20)
 
 On Linux (Bazzite):
 
@@ -58,13 +58,21 @@ On Linux (Bazzite):
 5. **AMD / Intel GPU readings (2026-12-20).** `platform/linux/gpu.rs` fills the adapter list and counters `gpu::WinGpu` uses (empty stand-ins before), so telemetry and game-GPU following stay shared. GPUs from `/sys/class/drm/card<N>/device` (LUID = packed PCI address; named by amdgpu's `product_name`, else `/usr/share/hwdata/pci.ids`, the bracketed name; NVIDIA's memory from NVML once). AMD: `gpu_busy_percent` (a pid-0 "Device" engine), `mem_info_vram_used` (+ `mem_info_gtt_used` as shared memory when integrated), hwmon edge temp, `sclk` / `mclk`, fan, power (`power1_average` / `power1_input`; left out on an APU, whose `PPT` is the whole chip). Intel (i915 / xe): clock (`gt_act_freq_mhz`, xe `tile0/gt0/freq0/act_freq`), hwmon temp, power from `energy1_input`; load = busiest engine summed over processes; no memory use. Per-process load from DRM fdinfo (`drm-engine-<name>` ns; xe `drm-cycles` / `drm-total-cycles`), deduplicated by (device, client id), open fds listed again every 10 s; about 1 ms a second. amdgpu lists engines only once a client has used them. The game's GPU: the one its processes keep busy (>= 1 %), else the NVIDIA card whose `/dev/nvidia<minor>` it has open (`Counters::device_for_pids`; minor -> PCI from `/proc/driver/nvidia/gpus/*/information`): Proton opens every GPU, NVIDIA's DRM node has no engine times. Source label `platform::gpu::SOURCE` ("Windows" / "Kernel"); `Perf` gained `clock_mhz`, `power_w`, `fan_pct` (Windows leaves them None). Settings / Home word it for Linux. Tested on Bazzite: the Ryzen iGPU ("AMD Radeon 610M", 512 MB) and the RTX 5080 listed; vkcube on the iGPU followed it (16-17 %, 600-2,200 MHz, 42 °C) though it had `/dev/nvidia0` open too; vkcube on the RTX stayed on NVML; RDR session 35 read the RTX 5080 through NVML in 40 of 42 s (the first 2 s wait for the game's GPU, the several-GPU rule). Untested: an Intel GPU, an AMD discrete card, a game drawing on the iGPU. `cargo test --lib reads_drm_gpus -- --ignored --nocapture` (on the host) prints what it reads.
 6. Later: a 32-bit layer, the "Add a game" picker for native Linux executables, several monitors and fractional scales for the overlay's scale, Linux PC checks (CPU governor, GameMode, Proton version).
 
-On Windows (next visit, after `git pull`):
+On Windows (next visit, written 2026-12-20; pull `linux` at 7c0b23d or later):
 
-1. `.\build.ps1 -Test` and `.\build.ps1`: no new warnings.
-2. **Loading hitches on Windows sessions** (0298501, shared code): at the first start the log says "Loading hitches: N second(s) in M stored session(s) left out"; open two or three of those sessions and check that the seconds left out are loading (GPU idle, a long freeze), not play. A new session's end log has "Loading hitches: N s left out" when it found some. The Windows database keeps schema 18, so the installed 1.6.0 still opens it.
-3. **The in-game overlay DLL in a DX11 game** (not exercised on 2026-12-17: STAGE TOUR used the desktop window): "Draw the overlay inside the game" on, check font, memory row, graph.
-4. The "PC:" line still appears when a session starts (`monitor.rs` now skips it only when there are no checks, as on Linux).
-5. **Loading hitches with the lower-quartile read rule** (2026-12-20, see result 2 below): at the first start, `loading_hitches_marked_3` re-checks stored sessions. Check that Vodka 148's play freezes (0-17 MB/s) still stay unmarked and see what else gets added (`SS_DB=<copy> cargo test --lib loading_hitches_on_copy -- --ignored --nocapture` on a copy first).
+Since the last Windows check (29dc832) shared code changed in 631f62e, 9064a9c and 859bebb. It was compiled for Windows from Linux (`cargo check --tests --target x86_64-pc-windows-gnu`, clean), never built with MSVC or run.
+
+1. **Build and test.** `.\build.ps1 -Test` and `.\build.ps1`: no new warnings. Expect the 119 tests of 2026-12-17 plus 3 new shared ones (`streaming_game_loading_reads_less_than_play`, `launcher_left_behind_does_not_keep_the_session`, `game_restarting_itself_stays_one_session_after_a_hand_over`); the new DRM GPU tests are Linux only.
+2. **Loading hitches, lower-quartile read rule** (631f62e): at the first start `loading_hitches_marked_3` re-checks stored sessions once (it only adds marks) and logs "Loading hitches: N second(s) in M stored session(s) left out". First on a copy: `SS_DB=<copy> cargo test --lib loading_hitches_on_copy -- --ignored --nocapture`. Vodka 148's play freezes (0-17 MB/s) must stay unmarked; look at whatever else gets added (Resonance 186, STAGE TOUR 187 / 188).
+3. **Sessions end when the game exits** (9064a9c, `tracker.rs`): a game started through a launcher that stays open (EA app, Ubisoft Connect, Rockstar launcher, a `Game.exe` stub): quit the game and check the session ends about 10 s after the game's exe closes, stored under the game's exe (no "now runs as <launcher helper>"). A game that restarts itself (settings, shader compile) stays one session.
+4. **In-game overlay still loads** (9064a9c: `ingame::can_load` is always true on Windows, `procs::vulkan_layer_enabled` always None): a game with "Draw the overlay inside the game" on: "In-game overlay loaded" once frames come, drawn as before; no "No frames from" line.
+5. **GPU readings unchanged** (859bebb: `Perf` gained `clock_mhz` / `power_w` / `fan_pct`, left None on Windows; `Counters::device_for_pids` returns None; `platform::gpu::SOURCE` is "Windows"). The startup "Telemetry:" line lists the RTX 5080 (NVML), plus the Radeon 610M (Windows) if the iGPU is on; in a game the readings follow the RTX 5080. Settings' GPU row says "NVIDIA driver" / "Windows" as before. Home's GPU power tile shows for NVML (`hasPower` is now NVML or a power reading).
+6. **Windows 2.0.0 release build.** `.\build.ps1 -Release` (signed): the NSIS bundle should hold the same files as 1.6.0's (as on 2026-12-17). Copy `release\v2.0.0\latest.json` to Linux `release/v2.0.0/` and run `./build.sh --release` there: it adds `linux-x86_64`, keeps `windows-x86_64` and writes `notes.md` from CHANGELOG.md's 2.0.0 section. Do Windows first: build.ps1 writes Windows only and would overwrite a merged file.
+7. Then the GitHub release v2.0.0 (ask first): both installers, their `.sig` files and the merged `latest.json`. An installed 1.6.0 on Windows should then offer 2.0.0; the AppImage updater is tested with a later 2.0.1.
+
+Write down what passed here, then push and pull the results back to Linux.
+
+The checklist of 2026-12-17 (build, loading hitches, the DLL in DX11, the "PC:" line) is done; its results follow.
 
 **Results on Windows (2026-12-17, at 29dc832):**
 1. Passed: the MSVC build has no warnings, and 119 tests pass (with the new one below).
