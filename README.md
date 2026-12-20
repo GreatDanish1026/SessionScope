@@ -26,7 +26,7 @@ Download `SessionScope_2.0.0_amd64.AppImage` from [Releases](https://github.com/
 - At start it installs its Vulkan layer for your account (`~/.local/share/sessionscope`, `~/.local/share/vulkan/implicit_layer.d`) and a menu entry. The layer records each game's frames and draws the overlay inside it, the way MangoHud does. It only loads into games started with the Steam launch option `SESSIONSCOPE_LAYER=1 %command%`.
 - Proton games (DirectX 11 and 12 through DXVK and VKD3D-Proton) and native Vulkan games are covered. HDR games keep the overlay's colours (HDR10 and scRGB); Proton games need `PROTON_ENABLE_WAYLAND=1 PROTON_ENABLE_HDR=1` and Proton-GE or another Proton that supports them for HDR.
 - Games come from Steam. Proton games are matched by their Steam app id.
-- NVIDIA cards are read through the driver (NVML); AMD and Intel GPUs are not read yet. CPU temperature comes from the kernel's sensors (`k10temp`, `zenpower`, `coretemp`) with no setup.
+- NVIDIA cards are read through the driver (NVML); AMD and Intel GPUs through the kernel's DRM driver (amdgpu, i915, xe): load, clock, temperature, and for AMD memory use and power (none on an APU, whose power reading is the whole chip's). On a PC with several GPUs the readings follow the one the game draws on. CPU temperature comes from the kernel's sensors (`k10temp`, `zenpower`, `coretemp`) with no setup.
 - The overlay hotkey is a desktop shortcut (XDG GlobalShortcuts): your desktop asks once, and you change it in its shortcut settings.
 - Windows-only: PC checks, NVIDIA driver settings, RTSS, PC latency and DLSS Frame Generation counting (both come from PresentMon).
 - Data is in `~/.local/share/com.greatdanish.sessionscope/`.
