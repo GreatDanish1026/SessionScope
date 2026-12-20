@@ -22,11 +22,14 @@
 //! freeze with the GPU busy is a stutter in play (streaming, shader
 //! compiles) and stays. Where the session recorded the game's disk reads,
 //! the freeze also needs the game reading in bulk in that second or one
-//! beside it (at least `HITCH_READ_MBPS` and twice its usual rate): a
-//! light game's GPU is idle in every hitch, and only loading reads in bulk
-//! (Vodka at 60 fps, GPU under 10 %, froze for 300-800 ms in play reading
-//! 0-17 MB/s; loading read 70-700 MB/s; Resonance streams about 90 MB/s in
-//! play and loads at 300-1000).
+//! beside it (at least `HITCH_READ_MBPS` and twice its usual rate, the
+//! lower quartile of its seconds): a light game's GPU is idle in every
+//! hitch, and only loading reads in bulk (Vodka at 60 fps, GPU under 10 %,
+//! froze for 300-800 ms in play reading 0-17 MB/s; loading read 70-700 MB/s;
+//! Resonance streams about 90 MB/s in play and loads at 300-1000). Not the
+//! median: on Linux `rchar` counts reads served from the page cache, and The
+//! Sinking City 2 read 300-850 MB/s in much of its play (median 193-319) while
+//! its loading freezes read 160-370.
 
 use std::collections::HashMap;
 
@@ -42,7 +45,7 @@ const HITCH_GPU_PCT: f64 = 25.0;
 const JOIN_GPU_PCT: f64 = 35.0;
 const HITCH_READ_MBPS: f64 = 50.0;
 /// Setting: stored sessions have been checked for loading hitches once.
-const HITCHES_DONE: &str = "loading_hitches_marked_2";
+const HITCHES_DONE: &str = "loading_hitches_marked_3";
 
 const GPU_SHARE_MAX: f64 = 0.35;
 const MIN_RUN_S: usize = 30;
@@ -84,12 +87,17 @@ impl Second {
     }
 }
 
-fn median(mut v: Vec<f64>) -> Option<f64> {
+fn median(v: Vec<f64>) -> Option<f64> {
+    quantile(v, 2)
+}
+
+/// The value 1/`parts` of the way up (2: the median, 4: the lower quartile).
+fn quantile(mut v: Vec<f64>, parts: usize) -> Option<f64> {
     if v.is_empty() {
         return None;
     }
     v.sort_by(f64::total_cmp);
-    Some(v[v.len() / 2])
+    Some(v[v.len() / parts])
 }
 
 /// Which seconds (gameplay only, sorted by time) are loading hitches: a
@@ -103,8 +111,9 @@ pub fn find_loading(seconds: &[Second], loading: &[i64]) -> Vec<bool> {
     // With disk reads recorded, a freeze is loading only while the game reads
     // in bulk (in the second itself or one beside it): at least
     // HITCH_READ_MBPS and twice what it usually reads, since a game
-    // that streams as it plays reads steadily.
-    let usual_read = median(seconds.iter().filter_map(|s| s.read_mbps).collect());
+    // that streams as it plays reads steadily. Usually: the lower quartile,
+    // as a game that streams heavily reads in bulk much of the time.
+    let usual_read = quantile(seconds.iter().filter_map(|s| s.read_mbps).collect(), 4);
     let bulk = usual_read.map(|u| HITCH_READ_MBPS.max(u * 2.0));
     let reading = |i: usize| {
         let Some(bulk) = bulk else { return true };
@@ -442,6 +451,48 @@ mod tests {
         let l = find_loading(&s, &[]);
         let marked: Vec<i64> = s.iter().zip(&l).filter(|(_, m)| **m).map(|(x, _)| x.t_s).collect();
         assert_eq!(marked, vec![22, 23, 24]);
+    }
+
+    #[test]
+    fn streaming_game_loading_reads_less_than_play() {
+        // The Sinking City 2 (Linux session 23, its gameplay seconds): play
+        // reads 300-850 MB/s much of the time, the loading freezes before
+        // play starts (12-15) and at 24 read 160-370 MB/s. 5 and 55 are
+        // stored loading screens. (t, fps, max ms, stutters, GPU %, MB/s)
+        let rows = [
+            (6, 89.0, 125.0, 4, 4.0, 926.0), (7, 165.0, 8.0, 0, 13.0, 216.0), (8, 157.0, 88.0, 1, 13.0, 2.0),
+            (9, 165.0, 8.0, 0, 12.0, 71.0), (10, 165.0, 8.0, 0, 12.0, 1.0), (11, 165.0, 6.0, 0, 13.0, 0.0),
+            (12, 80.0, 483.0, 2, 12.0, 0.0), (13, 33.0, 486.0, 7, 17.0, 208.0), (14, 40.0, 118.0, 14, 27.0, 315.0),
+            (15, 145.0, 72.0, 1, 3.0, 368.0), (16, 149.0, 21.0, 4, 96.0, 124.0), (17, 156.0, 27.0, 4, 97.0, 8.0),
+            (18, 75.0, 59.0, 42, 97.0, 7.0), (19, 61.0, 19.0, 0, 9.0, 571.0), (20, 61.0, 17.0, 0, 8.0, 901.0),
+            (21, 48.0, 76.0, 5, 8.0, 0.0), (22, 113.0, 17.0, 0, 11.0, 120.0), (23, 163.0, 14.0, 0, 21.0, 78.0),
+            (24, 53.0, 629.0, 6, 23.0, 163.0), (25, 102.0, 14.0, 0, 93.0, 437.0), (26, 106.0, 15.0, 0, 95.0, 447.0),
+            (27, 107.0, 14.0, 0, 95.0, 463.0), (28, 114.0, 11.0, 0, 94.0, 854.0), (29, 114.0, 15.0, 0, 94.0, 500.0),
+            (30, 113.0, 10.0, 0, 94.0, 413.0), (31, 113.0, 11.0, 0, 94.0, 459.0), (32, 113.0, 10.0, 0, 94.0, 460.0),
+            (33, 113.0, 10.0, 0, 94.0, 450.0), (34, 112.0, 11.0, 0, 94.0, 473.0), (35, 112.0, 11.0, 0, 94.0, 480.0),
+            (36, 112.0, 12.0, 0, 94.0, 438.0), (37, 111.0, 11.0, 0, 94.0, 400.0), (38, 109.0, 12.0, 0, 94.0, 341.0),
+            (39, 109.0, 12.0, 0, 94.0, 496.0), (40, 110.0, 12.0, 0, 94.0, 374.0), (41, 110.0, 11.0, 0, 94.0, 282.0),
+            (42, 111.0, 11.0, 0, 94.0, 192.0), (43, 111.0, 11.0, 0, 94.0, 128.0), (44, 111.0, 11.0, 0, 94.0, 141.0),
+            (45, 112.0, 12.0, 0, 94.0, 80.0), (46, 111.0, 11.0, 0, 94.0, 88.0), (47, 111.0, 11.0, 0, 94.0, 81.0),
+            (48, 113.0, 11.0, 0, 94.0, 88.0), (49, 80.0, 108.0, 3, 94.0, 458.0), (50, 102.0, 18.0, 0, 60.0, 383.0),
+            (51, 111.0, 15.0, 0, 94.0, 428.0), (52, 111.0, 11.0, 0, 94.0, 451.0), (53, 108.0, 19.0, 0, 94.0, 319.0),
+            (54, 114.0, 12.0, 0, 94.0, 244.0),
+        ];
+        let s: Vec<Second> = rows
+            .iter()
+            .map(|&(t, fps, max, stutters, gpu, read)| Second {
+                fps,
+                p99_ms: max,
+                max_ms: max,
+                stutters,
+                gpu_pct: Some(gpu),
+                read_mbps: Some(read),
+                ..play(t)
+            })
+            .collect();
+        let l = find_loading(&s, &[5, 55]);
+        let marked: Vec<i64> = s.iter().zip(&l).filter(|(_, m)| **m).map(|(x, _)| x.t_s).collect();
+        assert_eq!(marked, vec![6, 12, 13, 14, 15, 24]);
     }
 
     #[test]
