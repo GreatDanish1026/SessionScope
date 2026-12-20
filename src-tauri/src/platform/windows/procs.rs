@@ -65,6 +65,11 @@ pub fn steam_app_id(_pid: u32) -> Option<String> {
     None
 }
 
+/// The Vulkan layer is Linux only.
+pub fn vulkan_layer_enabled(_pid: u32) -> Option<bool> {
+    None
+}
+
 pub fn working_set(pid: u32) -> Option<u64> {
     let handle = open(pid)?;
     let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };

@@ -2,7 +2,7 @@
 //! paths and memory only for processes we have not seen before or that belong
 //! to a game (see platform::procs).
 
-pub use crate::platform::procs::{cpu_time, image_path, read_bytes, snapshot, steam_app_id, working_set};
+pub use crate::platform::procs::{cpu_time, image_path, read_bytes, snapshot, steam_app_id, vulkan_layer_enabled, working_set};
 
 #[derive(Debug, Clone)]
 pub struct ProcEntry {

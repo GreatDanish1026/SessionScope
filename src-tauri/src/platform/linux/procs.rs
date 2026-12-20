@@ -80,6 +80,19 @@ pub fn steam_app_id(pid: u32) -> Option<String> {
     env_var(&environ(pid), "SteamAppId").filter(|id| !id.is_empty() && id != "0")
 }
 
+/// Whether the process was started with SessionScope's Vulkan layer switched
+/// on (`SESSIONSCOPE_LAYER=1`, without `DISABLE_SESSIONSCOPE_LAYER=1`), as the
+/// layer's manifest asks. None when its environment can't be read.
+pub fn vulkan_layer_enabled(pid: u32) -> Option<bool> {
+    let env = environ(pid);
+    if env.is_empty() {
+        return None;
+    }
+    let on = env_var(&env, "SESSIONSCOPE_LAYER").as_deref() == Some("1");
+    let off = env_var(&env, "DISABLE_SESSIONSCOPE_LAYER").as_deref() == Some("1");
+    Some(on && !off)
+}
+
 /// Where the process's program is: for a Wine process its Windows exe,
 /// found through the prefix's drive links (None if that fails: Wine's
 /// loader would say nothing about the game); for others `/proc/<pid>/exe`.

@@ -13,7 +13,7 @@ use std::sync::atomic::{fence, AtomicU32, Ordering};
 use crate::monitor::LiveSession;
 use crate::overlay::OverlaySettings;
 use crate::platform::ingame::{wide, Mapping};
-pub use crate::platform::ingame::{anti_cheat_in_process, load_into};
+pub use crate::platform::ingame::{anti_cheat_in_process, can_load, load_into};
 
 pub const DLL_FILE: &str = "SessionScopeOverlay.dll";
 const MAGIC: u32 = 0x564F_5353;

@@ -85,6 +85,13 @@ pub fn anti_cheat_in_process(_pid: u32) -> Option<&'static str> {
     None
 }
 
+/// Whether the game's own process has the layer in it (its frame block):
+/// frames can come from another process of the game (a launcher still
+/// primary), and nothing is tried on it then.
+pub fn can_load(pid: u32) -> bool {
+    Path::new(&format!("/dev/shm/sessionscope-{pid}")).exists()
+}
+
 /// Nothing to load: the layer is in the game if the game was started with
 /// `SESSIONSCOPE_LAYER=1`, which shows as its frame block in /dev/shm.
 pub fn load_into(pid: u32, _dll: &Path) -> Result<(), String> {

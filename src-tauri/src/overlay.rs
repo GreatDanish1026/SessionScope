@@ -325,6 +325,10 @@ fn claim_hotkey(app: &AppHandle, hotkey: &str) {
     }
 }
 
+/// Linux: why a game shows no frames and no overlay.
+pub const NO_LAYER: &str =
+    "started without SESSIONSCOPE_LAYER=1, so SessionScope's Vulkan layer isn't in it: put SESSIONSCOPE_LAYER=1 in front of %command% in its launch options";
+
 fn set_status(app: &AppHandle, status: Option<(i64, String)>) {
     if let Some(o) = app.try_state::<Overlay>() {
         if let Ok(mut s) = o.in_game_status.lock() {
@@ -351,11 +355,19 @@ fn tick_in_game(
 ) -> bool {
     if slot.as_ref().is_none_or(|s| s.pid != game.pid) {
         let data_dir = app.try_state::<crate::AppState>().map(|s| s.data_dir.clone()).unwrap_or_default();
-        let shared = match ingame::Shared::create(game.pid, &data_dir) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                log_line(app, format!("    In-game overlay off for {}: {e}", game.name));
-                None
+        // Linux: a game started without the layer never draws or presents to SessionScope (the
+        // monitor logs it), so it gets no block.
+        let no_layer = crate::procs::vulkan_layer_enabled(game.pid) == Some(false);
+        let shared = if no_layer {
+            set_status(app, Some((game.game_id, format!("Not loaded: {NO_LAYER}"))));
+            None
+        } else {
+            match ingame::Shared::create(game.pid, &data_dir) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    log_line(app, format!("    In-game overlay off for {}: {e}", game.name));
+                    None
+                }
             }
         };
         let gave_up = shared.is_none();
@@ -384,7 +396,7 @@ fn tick_in_game(
     let Some(shared) = state.shared.as_ref() else { return false };
     shared.write(game, settings, &figures, games::now_ms());
 
-    if !state.loaded && !state.gave_up && figures.fps.is_some() {
+    if !state.loaded && !state.gave_up && figures.fps.is_some() && ingame::can_load(game.pid) {
         // Loaded once the game presents frames (its graphics libraries are in by then),
         // never into a game with anti-cheat (its folder, or modules it has loaded).
         let blocked = app

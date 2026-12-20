@@ -706,6 +706,9 @@ impl Worker {
                             "Game started: {} ({exe}, pid {pid}) session {session_id}",
                             name(game_id)
                         ));
+                        if procs::vulkan_layer_enabled(pid) == Some(false) {
+                            self.log.line(format!("  No frames from {exe}: {}", crate::overlay::NO_LAYER));
+                        }
                         let read_at = Instant::now();
                         let state = crate::pccheck::session_state(&exe);
                         crate::pccheck::save_session_state(conn, session_id, &state);

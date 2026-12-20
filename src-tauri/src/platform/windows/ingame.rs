@@ -81,6 +81,11 @@ pub fn anti_cheat_in_process(pid: u32) -> Option<&'static str> {
     }
 }
 
+/// The DLL can be loaded once the game presents.
+pub fn can_load(_pid: u32) -> bool {
+    true
+}
+
 /// Loads the DLL into the game: LoadLibraryW on a thread in the game. Refuses
 /// 32-bit games (the DLL is 64-bit).
 pub fn load_into(pid: u32, dll: &Path) -> Result<(), String> {
