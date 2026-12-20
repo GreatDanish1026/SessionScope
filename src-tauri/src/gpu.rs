@@ -1,4 +1,6 @@
-//! GPU readings from Windows itself, for every vendor (AMD, Intel, NVIDIA).
+//! GPU readings from the system itself, for every vendor (AMD, Intel, NVIDIA).
+//! This describes Windows; on Linux `platform::linux::gpu` fills the same
+//! adapter list and counters from the kernel's DRM drivers.
 //!
 //! - Load and VRAM in use: the "GPU Engine" and "GPU Adapter Memory"
 //!   performance counters (the numbers Task Manager shows). Load is the
@@ -24,6 +26,7 @@ pub struct Adapter {
     /// PCI (bus, device), to match an NVML device.
     pub bus: Option<(u32, u32)>,
     pub dedicated_mb: f64,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) handle: u32,
 }
 
@@ -36,12 +39,16 @@ impl Adapter {
     }
 }
 
-/// Readings Windows has for one adapter.
+/// Readings the system has for one adapter (Windows: temperature, fan and
+/// memory clock; Linux also the clock, power and fan speed).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Perf {
     pub temp_c: Option<f64>,
     pub fan_rpm: Option<f64>,
     pub mem_clock_mhz: Option<f64>,
+    pub clock_mhz: Option<f64>,
+    pub power_w: Option<f64>,
+    pub fan_pct: Option<f64>,
 }
 
 /// One counter sample: load and VRAM per adapter, and the game's adapter.
@@ -163,7 +170,10 @@ impl WinGpu {
         counters.collect();
         self.last_collect = Some(std::time::Instant::now());
         let engines = counters.engines();
-        let (load, busiest) = summarize(&engines, pids);
+        let (load, mut busiest) = summarize(&engines, pids);
+        if busiest.is_none() {
+            busiest = counters.device_for_pids(pids);
+        }
         let pid_3d_pct = if fresh { per_process_3d(&engines) } else { HashMap::new() };
         let integrated: Vec<u64> = self.adapters.iter().filter(|a| a.is_integrated()).map(|a| a.luid).collect();
         let shared = counters.shared_memory();

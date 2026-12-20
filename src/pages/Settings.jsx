@@ -152,6 +152,7 @@ const HELPER_PROBLEMS = {
 const SOURCE_DETAIL = {
   NVML: "every reading",
   Windows: "load, VRAM, temperature",
+  Kernel: "load, clock, temperature, memory and power where the driver has them",
 };
 
 function GpuSources() {
@@ -166,7 +167,7 @@ function GpuSources() {
       detail={
         gpus.length
           ? isLinux
-            ? "Readings follow the GPU the game draws on, read through the NVIDIA driver. AMD and Intel GPUs aren't read on Linux yet."
+            ? "Readings follow the GPU the game draws on. NVIDIA cards are read through the NVIDIA driver; AMD and Intel GPUs through the kernel's driver, which has no memory use for Intel and no GPU power for an AMD processor's graphics."
             : "Readings follow the GPU the game draws on. NVIDIA cards are read through the NVIDIA driver; others through Windows, which has no clock speed or power draw."
           : "No GPU found: GPU readings are off."
       }
@@ -176,7 +177,8 @@ function GpuSources() {
           <div key={i} className="text-sm">
             <span className="font-medium">{g.name}</span>
             <span className="ml-2 text-xs text-[var(--color-ink-3)]">
-              {g.source === "NVML" ? "NVIDIA driver" : "Windows"} · {SOURCE_DETAIL[g.source]}
+              {g.source === "NVML" ? "NVIDIA driver" : g.source === "Kernel" ? "Kernel driver" : "Windows"} ·{" "}
+              {SOURCE_DETAIL[g.source]}
             </span>
           </div>
         ))}

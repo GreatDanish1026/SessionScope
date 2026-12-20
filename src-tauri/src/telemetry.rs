@@ -86,8 +86,9 @@ pub fn throttle_label(bits: u64) -> Option<&'static str> {
 pub struct GpuChoice {
     pub name: String,
     pub driver: Option<String>,
-    /// "NVML" (NVIDIA's driver library, every field) or "Windows" (load,
-    /// VRAM, temperature and memory clock from Windows, any vendor).
+    /// "NVML" (NVIDIA's driver library, every field), "Windows" (load, VRAM,
+    /// temperature and memory clock from Windows, any vendor) or "Kernel"
+    /// (Linux's DRM drivers: AMD and Intel).
     pub source: &'static str,
     luid: Option<u64>,
     nvml_index: Option<usize>,
@@ -151,7 +152,13 @@ impl Telemetry {
                     nvml_index: Some(i),
                 })
             }
-            (None, Some(a)) => Some(GpuChoice { name: a.name, driver: a.driver, source: "Windows", luid: Some(a.luid), nvml_index: None }),
+            (None, Some(a)) => Some(GpuChoice {
+                name: a.name,
+                driver: a.driver,
+                source: crate::platform::gpu::SOURCE,
+                luid: Some(a.luid),
+                nvml_index: None,
+            }),
             (None, None) => None,
         }
     }
@@ -226,6 +233,9 @@ impl Telemetry {
                     vram_total_mb,
                     temp_c: perf.temp_c,
                     mem_clock_mhz: perf.mem_clock_mhz,
+                    clock_mhz: perf.clock_mhz,
+                    power_w: perf.power_w,
+                    fan_pct: perf.fan_pct,
                     ..Default::default()
                 }
             }
@@ -278,7 +288,7 @@ struct ProcessCounters {
 #[serde(rename_all = "camelCase")]
 pub struct GpuSource {
     pub name: String,
-    /// "NVML" or "Windows".
+    /// "NVML", "Windows" or "Kernel".
     pub source: &'static str,
     pub driver: Option<String>,
 }
@@ -291,7 +301,7 @@ fn gpu_sources(nvml: Option<&nvml::Nvml>, adapters: &[crate::gpu::Adapter]) -> V
             if on_nvml {
                 GpuSource { name: a.name.clone(), source: "NVML", driver: nvml.and_then(|n| n.driver.clone()) }
             } else {
-                GpuSource { name: a.name.clone(), source: "Windows", driver: a.driver.clone() }
+                GpuSource { name: a.name.clone(), source: crate::platform::gpu::SOURCE, driver: a.driver.clone() }
             }
         })
         .collect();

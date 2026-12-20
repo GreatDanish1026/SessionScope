@@ -147,8 +147,9 @@ function HardwareRow({ session }) {
   if (!sys) return null;
   const gpu = sys.gpu ?? {};
   const proc = session.process ?? {};
-  // Windows' own GPU counters (AMD, Intel) have no power draw or clock.
-  const hasPower = sys.gpuSource !== "Windows";
+  // Windows' own GPU counters (AMD, Intel) have no power draw; on Linux an
+  // AMD APU's power is the whole chip's, so it has none either.
+  const hasPower = sys.gpuSource === "NVML" || gpu.powerW != null;
   return (
     <div className="relative mt-5">
       <div className={`grid ${hasPower ? "grid-cols-6" : "grid-cols-5"} gap-3`}>

@@ -165,6 +165,9 @@ pub fn close(adapters: &[Adapter]) {
     }
 }
 
+/// Where readings of non-NVIDIA GPUs come from, as Settings shows it.
+pub const SOURCE: &str = "Windows";
+
 pub fn perf(adapter: &Adapter) -> Perf {
     let mut data = PerfData::default();
     if !query(adapter.handle, ADAPTERPERFDATA, &mut data) {
@@ -176,6 +179,7 @@ pub fn perf(adapter: &Adapter) -> Perf {
         temp_c: some(data.temperature as f64 / 10.0).filter(|t| *t < 150.0),
         fan_rpm: some(data.fan_rpm as f64),
         mem_clock_mhz: some(data.memory_frequency as f64 / 1e6),
+        ..Default::default()
     }
 }
 
@@ -263,6 +267,11 @@ impl Counters {
 
     pub fn shared_memory(&self) -> Vec<(String, f64)> {
         self.array(self.shared)
+    }
+
+    /// Windows' engine counters cover every vendor: nothing to add.
+    pub fn device_for_pids(&mut self, _pids: &[u32]) -> Option<u64> {
+        None
     }
 }
 
