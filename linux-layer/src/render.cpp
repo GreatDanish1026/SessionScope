@@ -100,6 +100,8 @@ struct Renderer {
     bool imgui_failed = false;
     VkQueue imgui_queue = VK_NULL_HANDLE;  // ImGui uploads textures on it: the presenting queue
     uint32_t imgui_family = 0;
+    timespec imgui_moved{};  // when ImGui last moved to another presenting queue
+    uint32_t imgui_moves = 0;
     VkFormat pipeline_format = VK_FORMAT_UNDEFINED;
     int pipeline_mode = -1;  // the Output its pipeline converts to
     float pipeline_white = 0;
@@ -598,8 +600,22 @@ DrawResult draw(Renderer* r, VkQueue queue, const VkPresentInfoKHR& info, const 
                  int(sc.format), out.name, out.mode ? (", white " + std::to_string(int(out.white)) + " nits").c_str() : "");
     }
     if (queue != r->imgui_queue) {
-        if (r->once("other queue")) log_line("overlay: present on another queue than the first: not drawn");
-        return DrawResult::Skipped;
+        // The game presents on another queue now (RDR moves to one when it makes its HDR swapchains). ImGui
+        // uploads textures on its queue from this thread, which may use only the presenting queue: set it up
+        // again on this one, at most once a second in case a game alternates.
+        if (r->imgui_moves && ms_since(r->imgui_moved) < 1000) return DrawResult::Skipped;
+        imgui_stop(r);
+        clock_gettime(CLOCK_MONOTONIC, &r->imgui_moved);
+        r->imgui_moves++;
+        if (!imgui_start(r, queue, family, sc.format, out)) {
+            log_line("overlay: could not set up ImGui on the new presenting queue");
+            imgui_stop(r);
+            r->imgui_failed = true;
+            return DrawResult::Failed;
+        }
+        if (r->imgui_moves <= 5 || r->imgui_moves % 100 == 0)
+            log_line("overlay: presents moved to another queue (family %u): ImGui set up again on it (move %u)",
+                     family, r->imgui_moves);
     }
     if (sc.format != r->pipeline_format || out.mode != r->pipeline_mode || out.white != r->pipeline_white) {
         wait_slots(r);
