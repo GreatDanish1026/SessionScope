@@ -70,6 +70,15 @@ Since the last Windows check (29dc832) shared code changed in 631f62e, 9064a9c a
 6. **Windows 2.0.0 release build.** `.\build.ps1 -Release` (signed): the NSIS bundle should hold the same files as 1.6.0's (as on 2026-12-17). Copy `release\v2.0.0\latest.json` to Linux `release/v2.0.0/` and run `./build.sh --release` there: it adds `linux-x86_64`, keeps `windows-x86_64` and writes `notes.md` from CHANGELOG.md's 2.0.0 section. Do Windows first: build.ps1 writes Windows only and would overwrite a merged file.
 7. Then the GitHub release v2.0.0 (ask first): both installers, their `.sig` files and the merged `latest.json`. An installed 1.6.0 on Windows should then offer 2.0.0; the AppImage updater is tested with a later 2.0.1.
 
+**Results on Windows (2026-12-21, at 2645ec2):**
+1. Passed: the overlay DLL rebuilt, the MSVC build has no warnings, and 123 tests pass (119 + the 3 new shared ones + `hidden_game_added_by_hand_leaves_the_exe_to_the_library_game` from d2de60c).
+2. Passed, on a fresh copy of the real database (35 sessions): 26 sessions gained 67 s. Vodka 148 still gains only its 4 loading seconds (16, 23-25); its play freezes stay in. Red Dead Redemption 313 and RDR2 314-317 gain startup loading (reads 50-390 MB/s, GPU 3-8 %) and the seconds beside the stored exit / loading screens (GPU 1-4 %). The test data, already marked by the `_2` rule, logged "Loading hitches: 0 second(s) in 0 stored session(s)".
+3. Passed: RDR2 through Steam and the Rockstar launcher (session 189). It started as `PlayRDR2.exe`, then "now runs as RDR2.exe". It was stored under `RDR2.exe`, ended at its last sighting (08:10:15) and closed 10 s later (08:10:25), with no helper hand-over.
+4. Passed: "In-game overlay loaded into RDR2.exe" (D3D12, HDR10, borderless). It drew 2,873 of 2,874 presents in its first minute, with no "No frames from" line.
+5. Passed: the startup "Telemetry:" line lists the Radeon iGPU (Windows) and the RTX 5080 (NVML), and Settings' GPU row is worded as before. Not seen: Home's power tile during a game (it only shows while one runs).
+6. Done: `.\build.ps1 -Release` wrote `release\v2.0.0` (the installer, `.sig`, `latest.json` with `windows-x86_64` only, `notes.md`). The installer holds the same 12 files as 1.6.0's. **Next on Linux:** copy `E:\SessionScope\release\v2.0.0\latest.json` from the Windows drive into `release/v2.0.0/`, then `./build.sh --release` (after pulling d2de60c and later, so the AppImage has the matcher and loading fixes).
+7. Not yet: the GitHub release.
+
 Write down what passed here, then push and pull the results back to Linux.
 
 The checklist of 2026-12-17 (build, loading hitches, the DLL in DX11, the "PC:" line) is done; its results follow.
