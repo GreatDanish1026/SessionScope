@@ -85,7 +85,7 @@ fn flip(v: &str) -> &'static str {
 /// The game's current PC state (its newest exe's driver profile).
 fn live_state(conn: &Connection, game_id: i64) -> Vec<(String, String)> {
     let exes = crate::gamedriver::game_exes(conn, game_id);
-    crate::pccheck::session_state(exes.first().map(String::as_str).unwrap_or(""))
+    crate::pccheck::session_state(exes.first().map(String::as_str).unwrap_or(""), None)
 }
 
 pub fn offers(conn: &Connection, game_id: i64) -> Vec<Offer> {

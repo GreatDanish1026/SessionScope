@@ -152,7 +152,7 @@ const HELPER_PROBLEMS = {
 const SOURCE_DETAIL = {
   NVML: "every reading",
   Windows: "load, VRAM, temperature",
-  Kernel: "load, clock, temperature, memory and power where the driver has them",
+  Kernel: "load, clock, temperature, memory, power",
 };
 
 function GpuSources() {
@@ -172,7 +172,7 @@ function GpuSources() {
           : "No GPU found: GPU readings are off."
       }
     >
-      <div className="flex flex-col items-end gap-1 text-right">
+      <div className="flex max-w-[60%] flex-col items-end gap-1 text-right">
         {gpus.map((g, i) => (
           <div key={i} className="text-sm">
             <span className="font-medium">{g.name}</span>

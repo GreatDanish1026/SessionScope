@@ -495,7 +495,7 @@ fn drive_checks(conn: &Connection) -> Vec<Check> {
 
 /// The state recorded with a session: settings that can differ between
 /// sessions of a game and that experiments compare.
-pub fn session_state(exe: &str) -> Vec<(String, String)> {
+pub fn session_state(exe: &str, _pid: Option<u32>) -> Vec<(String, String)> {
     let on = |b: bool| if b { "on" } else { "off" }.to_string();
     let mut out = Vec::new();
     if let Some(mi) = read::memory_integrity() {

@@ -18,3 +18,4 @@ pub mod sensors;
 pub mod capture;
 pub mod hotkey;
 pub mod install;
+pub mod open;

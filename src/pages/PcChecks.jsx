@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { CheckCircle2, ExternalLink, FlaskConical, Info, RefreshCw, TriangleAlert } from "lucide-react";
 
 import { getPcChecks, openTarget, runPcCheckAction } from "../services/app";
+import { isLinux } from "../lib/platform";
 
 const STATES = {
   warn: { icon: TriangleAlert, color: "var(--color-warning)", label: "Worth changing" },
@@ -63,7 +64,7 @@ export default function PcChecks() {
   };
   useEffect(() => {
     load();
-    // Settings changed in Windows show when the user comes back.
+    // Settings changed elsewhere show when the user comes back.
     const onFocus = () => load();
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
@@ -85,8 +86,9 @@ export default function PcChecks() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">PC checks</h1>
           <p className="mt-1 text-sm text-[var(--color-ink-2)]">
-            Windows, BIOS and driver settings that affect games. SessionScope only reads them: each one says what it does and
-            where to change it.
+            {isLinux
+              ? "System, BIOS and driver settings that affect games. SessionScope only reads them: each one says what it does and where to change it."
+              : "Windows, BIOS and driver settings that affect games. SessionScope only reads them: each one says what it does and where to change it."}
           </p>
         </div>
         <button
@@ -118,8 +120,9 @@ export default function PcChecks() {
       )}
 
       <p className="text-xs text-[var(--color-ink-3)]">
-        Some settings can be set per game: each game's page has its NVIDIA driver settings (frame cap, Resizable BAR) and
-        Experiments, which try a change for a few sessions and tell you if it helped.
+        {isLinux
+          ? "Every session records SMT, GameMode, the Proton version, NTSync and Wine's display driver, so a game's Compare can set sessions with one against the other. Experiments on a game's page try a change for a few sessions and tell you if it helped."
+          : "Some settings can be set per game: each game's page has its NVIDIA driver settings (frame cap, Resizable BAR) and Experiments, which try a change for a few sessions and tell you if it helped."}
       </p>
     </div>
   );

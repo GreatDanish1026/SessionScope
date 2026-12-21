@@ -1,9 +1,10 @@
-//! PC checks: Windows, BIOS and driver settings with a measurable effect on
-//! games, read without administrator rights. Each check says what was found,
-//! why it matters and where to change it; SessionScope never changes Windows
-//! settings itself. Some can be tested per game (see experiments.rs): the
-//! state is recorded with every session (`session_state`), so sessions with
-//! and without a setting can be compared.
+//! PC checks: system, BIOS and driver settings with a measurable effect on
+//! games, read without administrator (root) rights. Each check says what was
+//! found, why it matters and where to change it; SessionScope never changes
+//! system settings itself. Some can be tested per game (see experiments.rs):
+//! the state is recorded with every session (`session_state`), so sessions
+//! with and without a setting can be compared. The checks themselves are per
+//! platform (`platform::pccheck`).
 
 use rusqlite::Connection;
 use serde::Serialize;
@@ -152,6 +153,6 @@ mod tests {
         for c in super::checks(&conn) {
             println!("[{}] {}: {}", c.state, c.title, c.found);
         }
-        println!("{:?}", super::session_state("Resonance.exe"));
+        println!("{:?}", super::session_state("Resonance.exe", None));
     }
 }

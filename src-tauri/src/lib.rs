@@ -669,6 +669,24 @@ fn export_sessions(state: tauri::State<'_, AppState>, path: String) -> CmdResult
 const REPO_URL: &str = "https://github.com/GreatDanish1026/SessionScope";
 
 /// Opens one of a fixed set of places (never a path or URL from the page).
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn open_target(state: tauri::State<'_, AppState>, target: String) -> CmdResult<()> {
+    use platform::open::{open, Place};
+    let place = match target.as_str() {
+        "data" => Place::Folder(state.data_dir.clone()),
+        "log" => Place::File(state.log.path().clone()),
+        "repo" => Place::Url(REPO_URL.to_string()),
+        "releases" => Place::Url(format!("{REPO_URL}/releases")),
+        "issues" => Place::Url(format!("{REPO_URL}/issues")),
+        "license" => Place::Url(format!("{REPO_URL}/blob/main/LICENSE")),
+        other => return Err(format!("Unknown place: {other}")),
+    };
+    open(place).await
+}
+
+/// Opens one of a fixed set of places (never a path or URL from the page).
+#[cfg(windows)]
 #[tauri::command]
 fn open_target(state: tauri::State<'_, AppState>, target: String) -> CmdResult<()> {
     let arg = match target.as_str() {

@@ -35,8 +35,8 @@ case "${1:-}" in
         step "release files"
         python3 -I - <<'EOF'
 # release/v<version>: the AppImage, its signature, and latest.json with a linux-x86_64 entry.
-# A latest.json already there (build.ps1's, copied from Windows) keeps its other platforms,
-# notes and date, so one file serves both.
+# A latest.json already there (build.ps1's, copied from Windows) keeps its other platforms
+# and date, so one file serves both; notes and notes.md always come from CHANGELOG.md.
 import json, os, re, shutil, time
 version = json.load(open("src-tauri/tauri.conf.json"))["version"]
 name = f"SessionScope_{version}_amd64.AppImage"
@@ -46,15 +46,17 @@ os.makedirs(out, exist_ok=True)
 for f in (src, src + ".sig"):
     shutil.copy2(f, out)
 path = os.path.join(out, "latest.json")
+log = open("CHANGELOG.md", encoding="utf-8").read()
+m = re.search(rf"^## {re.escape(version)}\s*$(.*?)(?=^## |\Z)", log, re.M | re.S)
+if not m:
+    raise SystemExit(f"CHANGELOG.md has no '## {version}' section")
+notes = m.group(1).strip()
+open(os.path.join(out, "notes.md"), "w", encoding="utf-8").write(notes)
 if os.path.exists(path):
     latest = json.load(open(path, encoding="utf-8-sig"))
+    # The notes come from CHANGELOG.md here too: they may have changed since Windows' build.
+    latest["notes"] = notes
 else:
-    log = open("CHANGELOG.md", encoding="utf-8").read()
-    m = re.search(rf"^## {re.escape(version)}\s*$(.*?)(?=^## |\Z)", log, re.M | re.S)
-    if not m:
-        raise SystemExit(f"CHANGELOG.md has no '## {version}' section")
-    notes = m.group(1).strip()
-    open(os.path.join(out, "notes.md"), "w", encoding="utf-8").write(notes)
     latest = {"version": version, "notes": notes,
               "pub_date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "platforms": {}}
 if latest["version"] != version:

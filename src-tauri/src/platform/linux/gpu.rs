@@ -28,8 +28,6 @@ use crate::gpu::{Adapter, Perf};
 /// Where readings of non-NVIDIA GPUs come from, as Settings shows it.
 pub const SOURCE: &str = "Kernel";
 
-const VENDOR_AMD: u32 = 0x1002;
-const VENDOR_INTEL: u32 = 0x8086;
 /// How often a process's open files are listed again for DRM devices.
 const FD_RESCAN: Duration = Duration::from_secs(10);
 
@@ -229,6 +227,38 @@ fn nvidia_memory(bus: Option<(u32, u32)>) -> f64 {
         .find(|(b, _)| *b == bus && bus.is_some())
         .map(|(_, mb)| *mb)
         .unwrap_or(0.0)
+}
+
+/// The largest memory BAR of a PCI device's `resource` file (BAR0-5; the
+/// seventh line is the ROM), in MB.
+fn largest_bar_mb(resource: &str) -> Option<u64> {
+    resource
+        .lines()
+        .take(6)
+        .filter_map(|line| {
+            let mut f = line.split_whitespace();
+            let start = u64::from_str_radix(f.next()?.trim_start_matches("0x"), 16).ok()?;
+            let end = u64::from_str_radix(f.next()?.trim_start_matches("0x"), 16).ok()?;
+            (end > start).then(|| (end - start + 1) >> 20)
+        })
+        .max()
+}
+
+/// Discrete GPUs with the CPU's window into their memory (the largest BAR,
+/// MB) and their memory (MB, 0 when unknown), for the Resizable BAR check.
+pub fn bar_windows() -> Vec<(String, u64, u64)> {
+    cards()
+        .into_iter()
+        .filter(|c| !c.integrated)
+        .filter_map(|c| {
+            let bar = largest_bar_mb(&read(&c.device.join("resource"))?)?;
+            let vram = match c.kind {
+                Kind::Amd => read_num(&c.device.join("mem_info_vram_total")).map(|b| b / 1_048_576.0).unwrap_or(0.0),
+                _ => nvidia_memory(pci_bus(&c.pci)),
+            };
+            Some((display_name(&c), bar, vram as u64))
+        })
+        .collect()
 }
 
 pub fn adapters() -> Vec<Adapter> {
@@ -638,6 +668,29 @@ impl Counters {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn largest_bar_is_read_from_the_resource_file() {
+        // The RTX 5080's: Resizable BAR on, a 16 GB BAR1.
+        let rtx = "0x00000000d8000000 0x00000000dbffffff 0x0000000000040200
+0x000000f800000000 0x000000fbffffffff 0x000000000014220c
+0x0000000000000000 0x0000000000000000 0x0000000000000000
+0x000000fc00000000 0x000000fc01ffffff 0x000000000014220c
+0x0000000000000000 0x0000000000000000 0x0000000000000000
+0x000000000000f000 0x000000000000f07f 0x0000000000040101
+0x00000000dc000000 0x00000000dc07ffff 0x0000000000046200";
+        assert_eq!(largest_bar_mb(rtx), Some(16384));
+        // Off: a 256 MB window; a larger seventh line (the ROM) doesn't count.
+        let off = "0x00000000d0000000 0x00000000dfffffff 0x000000000014220c
+0 0 0
+0 0 0
+0 0 0
+0 0 0
+0 0 0
+0x0000001000000000 0x00000017ffffffff 0x0000000000046200";
+        assert_eq!(largest_bar_mb(off), Some(256));
+        assert_eq!(largest_bar_mb(""), None);
+    }
 
     #[test]
     fn pci_addresses() {

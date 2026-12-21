@@ -28,7 +28,8 @@ Download `SessionScope_2.0.0_amd64.AppImage` from [Releases](https://github.com/
 - Games come from Steam. Proton games are matched by their Steam app id.
 - NVIDIA cards are read through the driver (NVML); AMD and Intel GPUs through the kernel's DRM driver (amdgpu, i915, xe): load, clock, temperature, and for AMD memory use and power (none on an APU, whose power reading is the whole chip's). On a PC with several GPUs the readings follow the one the game draws on. CPU temperature comes from the kernel's sensors (`k10temp`, `zenpower`, `coretemp`) with no setup.
 - The overlay hotkey is a desktop shortcut (XDG GlobalShortcuts): your desktop asks once, and you change it in its shortcut settings.
-- Windows-only: PC checks, NVIDIA driver settings, RTSS, PC latency and DLSS Frame Generation counting (both come from PresentMon).
+- PC checks read the Linux side without root: CPU power profile and frequency driver (amd-pstate, intel_pstate), SMT, GameMode, NTSync, the Proton each game ran on, `vm.max_map_count`, the kernel's split lock slowdown, Vulkan layers that load into every game, Resizable BAR, memory speed (from udev's copy of the DMI tables) and game drives (hard disk, free space, NTFS). Each session records SMT, GameMode, Proton version, NTSync and Wine's display driver (Wayland or X11) for Compare.
+- Windows-only: NVIDIA driver settings, RTSS, PC latency and DLSS Frame Generation counting (both come from PresentMon).
 - Data is in `~/.local/share/com.greatdanish.sessionscope/`.
 
 ## How detection works
