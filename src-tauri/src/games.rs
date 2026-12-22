@@ -775,6 +775,9 @@ pub fn session_setup(conn: &Connection, session_id: i64) -> Option<Vec<crate::se
     Some(items)
 }
 
+/// Capture status of a session whose frame data has gaps (the UI warns).
+pub const CAPTURE_INCOMPLETE: &str = "incomplete";
+
 pub fn set_capture_status(conn: &Connection, session_id: i64, status: &str) {
     let _ = conn.execute(
         "UPDATE sessions SET capture_status = ?2 WHERE id = ?1",

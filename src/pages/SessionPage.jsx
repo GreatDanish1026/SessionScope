@@ -721,6 +721,12 @@ export default function SessionPage({ sessionId, onBack, backLabel, onOpenGame }
         />
       )}
 
+      {s.captureStatus === "incomplete" && s.avgFps != null && (
+        <section className="card flex items-center gap-2 px-6 py-4 text-sm text-[var(--color-ink-2)]">
+          <AlertTriangle size={14} className="shrink-0" color="var(--color-warning)" />
+          Frame data is incomplete: PresentMon lost some of this game's frames, so FPS, lows and stutters are unreliable.
+        </section>
+      )}
       {s.avgFps == null ? (
         <section className="card px-6 py-8 text-sm text-[var(--color-ink-2)]">
           No frame data for this session{s.captureStatus ? ` (${s.captureStatus})` : ""}. Hardware charts below still apply.

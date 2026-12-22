@@ -234,6 +234,9 @@ pub struct SessionSummary {
     pub avg_gpu_busy_ms: Option<f64>,
     /// Frames that arrived after their second was closed (left out).
     pub late_frames: u64,
+    /// Present events PresentMon had no room for: frames are missing, so the
+    /// numbers above can't be trusted.
+    pub overflowed: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -417,6 +420,7 @@ pub struct SessionFrames {
     /// late are left out (re-closing it would count it twice).
     closed_through: Option<i64>,
     late_frames: u64,
+    overflowed: u64,
     /// Newest frame time received (wall ms): seconds close behind it.
     newest_at: Option<i64>,
     timing: Timing,
@@ -532,6 +536,7 @@ impl SessionFrames {
             gpu_busy: Mean::default(),
             closed_through: None,
             late_frames: 0,
+            overflowed: 0,
             newest_at: None,
             timing: Timing::default(),
             modes: HashMap::new(),
@@ -548,6 +553,12 @@ impl SessionFrames {
     /// A new PresentMon process starts its own clock.
     pub fn new_stream(&mut self) {
         self.offset_ms = None;
+    }
+
+    /// The capture lost this many present events (reported when it stops).
+    #[cfg_attr(not(windows), allow(dead_code))] // PresentMon only
+    pub fn add_overflowed(&mut self, events: u64) {
+        self.overflowed += events;
     }
 
     /// A stream whose frame times are on a clock that maps to wall time by a
@@ -868,6 +879,7 @@ impl SessionFrames {
             avg_gpu_time_ms: self.gpu.get(),
             avg_gpu_busy_ms: self.gpu_busy.get(),
             late_frames: self.late_frames,
+            overflowed: self.overflowed,
         }
     }
 }
@@ -1149,6 +1161,17 @@ mod tests {
         assert_eq!(s.closed_through, None);
         s.close_until(QUIET_MS + 1_000, 3_000);
         assert_eq!(s.closed_through, Some(0));
+    }
+
+    #[test]
+    fn overflowed_events_add_up_across_captures() {
+        // PresentMon restarts when a launcher starts the game's exe.
+        let mut frames = SessionFrames::new(0);
+        assert_eq!(frames.summary().overflowed, 0);
+        frames.add_overflowed(3656);
+        frames.new_stream();
+        frames.add_overflowed(4);
+        assert_eq!(frames.summary().overflowed, 3660);
     }
 
     #[test]

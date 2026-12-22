@@ -781,7 +781,12 @@ impl Worker {
                             if let Some(report) = timing {
                                 self.log.line(format!("  Frame timing: {report}"));
                             }
-                            "captured".into()
+                            if summary.overflowed > 0 {
+                                self.log.line("  Frame data incomplete: PresentMon lost present events, FPS and stutters are unreliable");
+                                games::CAPTURE_INCOMPLETE.into()
+                            } else {
+                                "captured".into()
+                            }
                         } else {
                             cap.detail.clone().unwrap_or_else(|| "no frames".into())
                         };
