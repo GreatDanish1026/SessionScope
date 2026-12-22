@@ -360,7 +360,7 @@ function Timeline({ detail, compare }) {
         <UChart x={model.xs} series={model.temp} syncKey="session" height={110} shade={model.loading} marks={model.marks} />
       </ChartBlock>
       {model.reads && (
-        <ChartBlock title="Data read by the game (MB/s)" note="Disk or file cache; bursts at a stutter point to asset streaming">
+        <ChartBlock title="Data read by the game (MB/s)" note="Disk or file cache; a burst just before a stutter can be a hint, not proof">
           <UChart x={model.xs} series={model.reads} syncKey="session" height={110} shade={model.loading} marks={model.marks} />
         </ChartBlock>
       )}
@@ -377,8 +377,9 @@ function Timeline({ detail, compare }) {
 }
 
 const CAUSES = {
-  reads: { label: "Reading data", hint: "asset streaming", color: "var(--metric-reads)" },
-  quiet: { label: "No extra reads", hint: "shader compiling or the game's own work", color: "var(--color-ink-3)" },
+  reads: { label: "Read burst first", hint: "may have waited for data", color: "var(--metric-reads)" },
+  common: { label: "No clue from reads", hint: "smooth play has bursts too", color: "var(--color-ink-3)" },
+  quiet: { label: "No extra reads", hint: "something other than loading data", color: "var(--color-ink-3)" },
 };
 
 /** The worst runs of stuttering seconds, with what the game was reading. */
@@ -396,7 +397,9 @@ function Hitches({ detail }) {
         Stutters close together (within 3 s) form one hitch; the ones with the most stutters come first. Loading screens are
         left out.{" "}
         {reads
-          ? "Each stutter is checked for a burst of data read in the 2 s before to 1 s after it: when half or more had one, the hitch points to asset streaming; otherwise to shader compiling or the game's own work."
+          ? `Each stutter is checked for a burst of data read in its own second or the 2 s before. That is a hint, not a measured cause: it only counts when at most a quarter of the smooth seconds have such a burst too${
+              rows[0].readSmoothPct != null ? ` (${num(rows[0].readSmoothPct)}% here)` : ""
+            }.`
           : "Sessions from SessionScope 1.2.0 on also show whether the game was reading data at each hitch."}
       </p>
       <div

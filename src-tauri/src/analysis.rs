@@ -205,6 +205,11 @@ pub fn vram_full(s: &Samples, total_mb: Option<f64>) -> Option<VramFull> {
 /// Stutter seconds this close together are one hitch cluster.
 const HITCH_MERGE_S: f64 = 3.0;
 const MAX_HITCHES: usize = 10;
+/// Smooth seconds needed to say how often they have a burst of reads.
+const MIN_SMOOTH_S: usize = 30;
+/// With bursts near more of the smooth seconds than this, one near a stutter
+/// says little: most hitches are a single second, which has one or hasn't.
+const READS_COMMON_PCT: f64 = 25.0;
 
 /// A run of stuttering seconds, and what the game was doing around it.
 #[derive(Debug, Serialize, PartialEq)]
@@ -220,13 +225,16 @@ pub struct Hitch {
     /// Most the game read in a second around the hitch, and its usual rate.
     pub read_peak_mbps: Option<f64>,
     pub read_usual_mbps: Option<f64>,
-    /// Stutters with a burst of reads from 2 s before to 1 s after their own
-    /// second (a long hitch nearly always holds a burst somewhere, so each
-    /// stutter is judged on its own moment).
+    /// Stutters with a burst of reads in their own second or the 2 s before
+    /// (a long hitch nearly always holds a burst somewhere, so each stutter
+    /// is judged on its own moment; reads after it can't have caused it).
     pub read_stutters: Option<i64>,
-    /// "reads": half or more of the stutters came with a burst of reads
-    /// (asset streaming); "quiet": fewer (shader compiling, the game's own
-    /// work); None: no read data.
+    /// Share of the session's smooth seconds with such a burst, %.
+    pub read_smooth_pct: Option<f64>,
+    /// What the reads say, which is a hint and not a measured cause.
+    /// "reads": half or more of the stutters followed a burst, and smooth play
+    /// seldom does; "common": half or more did, but so does smooth play
+    /// (`READS_COMMON_PCT`); "quiet": fewer; None: no read data.
     pub cause: Option<&'static str>,
 }
 
@@ -259,18 +267,32 @@ pub fn hitches(s: &Samples) -> (Vec<Hitch>, usize) {
             .collect(),
         None => Vec::new(),
     };
-    let burst_near = |t: f64| burst_at.iter().any(|b| *b >= t - 2.0 && *b <= t + 1.0);
+    let burst_near = |t: f64| burst_at.iter().any(|b| *b >= t - 2.0 && *b <= t);
+    // How often smooth play has a burst near it: RDR2 47 % of the time, where
+    // a burst near a stutter means little.
+    let smooth: Vec<f64> = (0..n)
+        .filter(|&i| !s.loading[i] && s.stutters[i] == Some(0) && s.process_read_mbps.get(i).copied().flatten().is_some())
+        .map(|i| s.t[i])
+        .collect();
+    let read_smooth_pct = (smooth.len() >= MIN_SMOOTH_S)
+        .then(|| 100.0 * smooth.iter().filter(|t| burst_near(**t)).count() as f64 / smooth.len() as f64);
     let mut out: Vec<Hitch> = groups
         .iter()
         .map(|g| {
             let (start_s, end_s) = (s.t[g[0]], s.t[*g.last().unwrap()]);
-            // Reads from 2 s before to 1 s after: streaming starts before the hitch.
-            let window = (0..n).filter(|&i| s.t[i] >= start_s - 2.0 && s.t[i] <= end_s + 1.0);
+            let window = (0..n).filter(|&i| s.t[i] >= start_s - 2.0 && s.t[i] <= end_s);
             let read_peak = window.filter_map(|i| s.process_read_mbps.get(i).copied().flatten()).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
             let stutters: i64 = g.iter().map(|&i| s.stutters[i].unwrap_or(0)).sum();
             let read_stutters = (read_peak.is_some() && usual_reads.is_some())
                 .then(|| g.iter().filter(|&&i| burst_near(s.t[i])).map(|&i| s.stutters[i].unwrap_or(0)).sum::<i64>());
-            let cause = read_stutters.map(|r| if r > 0 && r * 2 >= stutters { "reads" } else { "quiet" });
+            let cause = read_stutters.map(|r| {
+                let share = 100.0 * r as f64 / stutters.max(1) as f64;
+                match read_smooth_pct {
+                    _ if r == 0 || share < 50.0 => "quiet",
+                    Some(smooth) if smooth > READS_COMMON_PCT => "common",
+                    _ => "reads",
+                }
+            });
             Hitch {
                 start_s,
                 end_s,
@@ -280,6 +302,7 @@ pub fn hitches(s: &Samples) -> (Vec<Hitch>, usize) {
                 read_peak_mbps: read_peak,
                 read_usual_mbps: usual_reads,
                 read_stutters,
+                read_smooth_pct,
                 cause,
             }
         })
@@ -700,8 +723,29 @@ mod tests {
         s.process_read_mbps[21] = Some(300.0);
         let (list, total) = hitches(&s);
         assert_eq!(total, 1);
-        assert_eq!((list[0].stutters, list[0].read_stutters, list[0].cause), (20, Some(2), Some("quiet")));
+        assert_eq!((list[0].stutters, list[0].read_stutters, list[0].cause), (20, Some(1), Some("quiet")));
         assert_eq!(list[0].read_peak_mbps, Some(300.0));
+    }
+
+    #[test]
+    fn reads_are_no_hint_when_smooth_play_has_them_too() {
+        // RDR2: bursts every 5 s whether it stutters or not; stutters at 30 and 32.
+        let mut s = Samples::default();
+        for i in 0..100 {
+            s.t.push(i as f64);
+            s.stutters.push(Some((i == 30 || i == 32) as i64));
+            s.frame_max_ms.push(Some(40.0));
+            s.frame_p50_ms.push(Some(6.4));
+            s.loading.push(false);
+            s.process_read_mbps.push(Some(if i % 5 == 0 { 90.0 } else { 5.0 }));
+        }
+        let hitch = &hitches(&s).0[0];
+        assert_eq!((hitch.read_stutters, hitch.cause), (Some(2), Some("common")));
+        assert!((hitch.read_smooth_pct.unwrap() - 59.2).abs() < 0.1);
+        // Reads that only follow the stutter did not cause it.
+        s.process_read_mbps = (0..100).map(|i| Some(if i == 33 { 90.0 } else { 5.0 })).collect();
+        s.stutters[30] = Some(0);
+        assert_eq!(hitches(&s).0[0].cause, Some("quiet"));
     }
 
     #[test]

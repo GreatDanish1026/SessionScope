@@ -481,7 +481,7 @@ fn drive_checks(conn: &Connection) -> Vec<Check> {
             "The games you played recently are on solid-state drives.")
     } else {
         check("game-drives", "Game drives", "warn", format!("Hard disk: {}", hdd.join("; ")),
-            "Games that stream their world while you play stutter on a hard disk while they wait for data (\"Reading data\" hitches on the session page). Move them to an SSD if you can.")
+            "Games that stream their world while you play stutter on a hard disk while they wait for data (\"Read burst first\" hitches on the session page can be a sign of it). Move them to an SSD if you can.")
     });
     if !full.is_empty() {
         out.push(

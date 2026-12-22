@@ -2,6 +2,13 @@
 
 SessionScope shows the newest section once after it updates itself (Settings → About → What's new shows it again). Each section is also the release's notes on GitHub.
 
+## 2.0.1
+
+- **Very fast games record correctly on Windows:** at several hundred fps, frames could go missing, which showed up as a far lower frame rate and stutters that never happened (GTA IV without a frame cap lost about 40% of its frames). If frames are ever lost again, the session's page says its numbers are unreliable. Sessions already recorded that way can't be repaired.
+- **Fewer false stutters when the frame rate drops:** going from 157 fps to a steady 33 fps, as in a menu or cutscene, counted every frame for a second as a stutter. A lower frame rate that lasts is no longer a stutter; freezes and uneven frames still are. Sessions you already have are corrected once where it is clear.
+- **Games with an HDR mod:** some mods show each frame a second time in a window of their own. SessionScope now measures the one on your screen; the hidden one gave stutters and low 1% lows that weren't there.
+- **Worst hitches no longer blame loading data too easily:** a burst of reads counts only when it came before the stutter and smooth play seldom has one, and it is worded as the hint it is.
+
 ## 2.0.0
 
 - **SessionScope on Linux (new):** an AppImage for 64-bit Linux, tested on Bazzite (Fedora, KDE Plasma on Wayland) with an NVIDIA card. It finds your Steam games, notices when one starts (Proton games too, matched by their Steam app id), records the session and shows the same summaries, trends and comparisons as on Windows. It runs in the tray, can start at login, sends desktop notifications and keeps itself up to date like the Windows version.

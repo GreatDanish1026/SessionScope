@@ -271,6 +271,13 @@ impl Worker {
             Ok(None) => {}
             Err(e) => self.log.line(format!("Could not check stored sessions for loading hitches: {e}")),
         }
+        match crate::idle::rescore_drops_once(&conn) {
+            Ok(Some((sessions, stutters))) => self.log.line(format!(
+                "Frame rate drops: {stutters} false stutter(s) taken out of {sessions} stored session(s)"
+            )),
+            Ok(None) => {}
+            Err(e) => self.log.line(format!("Could not check stored sessions for frame rate drops: {e}")),
+        }
         let capture_source = match crate::capture::source(&self.app) {
             Ok(source) => Some(source),
             Err(e) => {
