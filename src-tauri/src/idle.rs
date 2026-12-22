@@ -629,7 +629,6 @@ mod tests {
 
 #[cfg(test)]
 mod real_db {
-    /// SS_DB=<copy> cargo test --lib loading_hitches_on_copy -- --ignored --nocapture
     /// SS_DB=<copy> cargo test --lib rate_drops_on_copy -- --ignored --nocapture
     #[test]
     #[ignore]
@@ -648,6 +647,7 @@ mod real_db {
         assert_eq!(super::rescore_drops_once(&conn).unwrap(), None);
     }
 
+    /// SS_DB=<copy> cargo test --lib loading_hitches_on_copy -- --ignored --nocapture
     #[test]
     #[ignore]
     fn loading_hitches_on_copy() {
