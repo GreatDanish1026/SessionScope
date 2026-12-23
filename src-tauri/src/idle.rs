@@ -375,9 +375,83 @@ pub fn mark_loading_once(conn: &Connection) -> rusqlite::Result<Option<(usize, u
     Ok(Some((sessions, seconds)))
 }
 
+/// Setting: stored sessions have had their false stutters at a lasting drop
+/// in frame rate taken out once.
+const DROPS_DONE: &str = "rate_drops_rescored_1";
+
+/// Which stored seconds only counted stutters because the frame rate dropped
+/// and stayed there (`framestats` judges new sessions frame by frame). Per
+/// second: (t_s, frames, median, slowest frame, stutters). Only clear cases:
+/// the second's slowest frame is no stutter at the new pace.
+pub fn find_drops(seconds: &[(i64, i64, f64, f64, i64)]) -> Vec<bool> {
+    let stutter = crate::framestats::is_stutter;
+    let mut out = vec![false; seconds.len()];
+    for i in 1..seconds.len() {
+        let (before, now) = (seconds[i - 1], seconds[i]);
+        if now.0 != before.0 + 1 || now.1 < 10 || !stutter(now.2, before.2) {
+            continue;
+        }
+        out[i] = now.4 > 0 && !stutter(now.3, now.2);
+        // The drop began within the second before: a row of slow frames there,
+        // none slower than the new pace allows.
+        out[i - 1] |= before.4 >= 5 && !stutter(before.3, now.2);
+    }
+    out
+}
+
+/// Once: takes those stutters out of stored sessions. Returns (sessions
+/// changed, stutters).
+pub fn rescore_drops_once(conn: &Connection) -> rusqlite::Result<Option<(usize, i64)>> {
+    if crate::games::get_setting::<bool>(conn, DROPS_DONE) == Some(true) {
+        return Ok(None);
+    }
+    let (mut sessions, mut total) = (0, 0i64);
+    let tx = conn.unchecked_transaction()?;
+    for id in session_ids(&tx)? {
+        let rows: Vec<(i64, i64, f64, f64, i64, bool)> = {
+            let mut stmt = tx.prepare(
+                "SELECT t_ms, frames, frame_p50_ms, COALESCE(frame_max_ms, frame_p50_ms), COALESCE(stutters, 0), COALESCE(loading, 0) != 0
+                 FROM samples WHERE session_id = ?1 AND frames > 0 AND frame_p50_ms IS NOT NULL ORDER BY t_ms",
+            )?;
+            let rows = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let seconds: Vec<_> = rows.iter().map(|r| (r.0 / 1000, r.1, r.2, r.3, r.4)).collect();
+        let mut removed = 0;
+        for (r, _) in rows.iter().zip(find_drops(&seconds)).filter(|(_, drop)| *drop) {
+            tx.execute("UPDATE samples SET stutters = 0 WHERE session_id = ?1 AND t_ms = ?2", params![id, r.0])?;
+            if !r.5 {
+                removed += r.4;
+            }
+        }
+        if removed > 0 {
+            tx.execute("UPDATE sessions SET stutter_count = MAX(0, stutter_count - ?2) WHERE id = ?1", params![id, removed])?;
+            sessions += 1;
+            total += removed;
+        }
+    }
+    tx.commit()?;
+    let _ = crate::games::set_setting(conn, DROPS_DONE, &true);
+    Ok(Some((sessions, total)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_rate_drops_lose_their_false_stutters() {
+        // RDR2 (session 345): 157 fps, then a steady ~33 fps screen.
+        let drops = find_drops(&[
+            (263, 157, 6.4, 8.0, 0), (264, 157, 6.4, 8.0, 1), (265, 37, 30.5, 41.6, 35), (266, 33, 30.3, 33.0, 0),
+            // The drop starts within 2625 and goes on in 2626.
+            (2624, 157, 6.4, 7.0, 0), (2625, 66, 6.4, 38.2, 28), (2626, 53, 17.9, 32.2, 32),
+            // A freeze in the slower second, and a gap before one: left alone.
+            (3000, 157, 6.4, 7.0, 0), (3001, 30, 30.0, 148.6, 30), (3005, 33, 30.3, 33.0, 5),
+        ]);
+        let found: Vec<usize> = drops.iter().enumerate().filter(|(_, d)| **d).map(|(i, _)| i).collect();
+        assert_eq!(found, [2, 5, 6]);
+    }
 
     fn play(t: i64) -> Second {
         Second { t_s: t, fps: 80.0 + (t % 7) as f64, p50_ms: 12.5, p99_ms: 16.0, max_ms: 17.0, stutters: 0, game_frame_ms: None, gpu_busy_ms: Some(12.0), gpu_pct: Some(95.0), process_cpu_pct: Some(80.0), read_mbps: None }
@@ -555,6 +629,24 @@ mod tests {
 
 #[cfg(test)]
 mod real_db {
+    /// SS_DB=<copy> cargo test --lib rate_drops_on_copy -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn rate_drops_on_copy() {
+        let conn = crate::db::open(std::path::Path::new(&std::env::var("SS_DB").unwrap())).unwrap();
+        let read = |conn: &rusqlite::Connection| -> Vec<(i64, i64)> {
+            let mut stmt = conn.prepare("SELECT id, stutter_count FROM sessions WHERE stutter_count IS NOT NULL ORDER BY id").unwrap();
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            rows.map(|r| r.unwrap()).collect()
+        };
+        let before = read(&conn);
+        println!("{:?}", super::rescore_drops_once(&conn).unwrap());
+        for (b, a) in before.iter().zip(read(&conn)).filter(|(b, a)| b.1 != a.1) {
+            println!("session {}: stutters {} -> {}", b.0, b.1, a.1);
+        }
+        assert_eq!(super::rescore_drops_once(&conn).unwrap(), None);
+    }
+
     /// SS_DB=<copy> cargo test --lib loading_hitches_on_copy -- --ignored --nocapture
     #[test]
     #[ignore]

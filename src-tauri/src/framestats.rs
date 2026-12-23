@@ -234,6 +234,9 @@ pub struct SessionSummary {
     pub avg_gpu_busy_ms: Option<f64>,
     /// Frames that arrived after their second was closed (left out).
     pub late_frames: u64,
+    /// Present events PresentMon had no room for: frames are missing, so the
+    /// numbers above can't be trusted.
+    pub overflowed: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -369,8 +372,81 @@ impl Mean {
 
 /// A frame is a stutter when it takes over 2.5x the previous second's median
 /// and at least 10 ms longer (small spikes at high frame rates do not count).
-fn is_stutter(frame_ms: f64, reference_ms: f64) -> bool {
+pub fn is_stutter(frame_ms: f64, reference_ms: f64) -> bool {
     frame_ms > reference_ms * 2.5 && frame_ms > reference_ms + 10.0
+}
+
+/// A slower pace that holds this long is a lower frame rate (a menu, a
+/// cutscene, a heavier scene), not a row of stutters.
+const NEW_PACE_MS: f64 = 1000.0;
+/// Fewer slow frames than this in that time are freezes, not a pace.
+const NEW_PACE_FRAMES: usize = 10;
+/// Quicker frames in a row that do not end a slower pace.
+const NEW_PACE_BREAK: usize = 2;
+
+/// Stutters in `current` (frame times in order) against the previous second's
+/// median. Frames within a new, slower pace are judged by that pace's own
+/// median. `before` / `after`: the neighbouring seconds' frames, since a drop
+/// rarely starts on a second's boundary.
+fn count_stutters(before: &[f64], current: &[f64], after: &[f64], reference: f64) -> u32 {
+    let all: Vec<f64> = before.iter().chain(current).chain(after).copied().collect();
+    // Looser than a stutter: a pace just over the limit wavers across it.
+    let slow = |ms: f64| ms > reference * 1.5 && ms > reference + 5.0;
+    let mut pace = vec![reference; all.len()];
+    let mut i = 0;
+    while i < all.len() {
+        if !slow(all[i]) {
+            i += 1;
+            continue;
+        }
+        let (start, mut end, mut j) = (i, i, i + 1);
+        while j < all.len() && j - end <= NEW_PACE_BREAK + 1 {
+            if slow(all[j]) {
+                end = j;
+            }
+            j += 1;
+        }
+        let mut run = all[start..=end].to_vec();
+        if run.len() >= NEW_PACE_FRAMES && run.iter().sum::<f64>() >= NEW_PACE_MS {
+            run.sort_by(f64::total_cmp);
+            let own = percentile_sorted(&run, 0.5).max(reference);
+            pace[start..=end].fill(own);
+        }
+        i = end + 1;
+    }
+    let here = before.len()..before.len() + current.len();
+    here.filter(|&k| is_stutter(all[k], pace[k])).count() as u32
+}
+
+/// A swap chain with at least this share of the busiest one's frames shows
+/// the same frames again (an HDR mod or overlay presenting its own copy).
+const TWIN_CHAIN_SHARE: f64 = 0.8;
+
+/// The swap chain a second is measured on: the busiest, or its twin in the
+/// same process when more of the twin's frames reach the screen. The hidden
+/// copy's display times are not the pace the player sees.
+fn main_chain(frames: &[Frame]) -> Option<(u32, String)> {
+    let mut chains: HashMap<(u32, &str), (u32, u32)> = HashMap::new(); // presented, displayed
+    for f in frames {
+        let n = chains.entry((f.pid, f.swap_chain.as_str())).or_default();
+        n.0 += 1;
+        n.1 += f.displayed_ms.is_some() as u32;
+    }
+    let (busiest, most) = chains.iter().max_by_key(|(key, n)| (n.0, n.1, **key)).map(|(key, n)| (*key, n.0))?;
+    chains
+        .into_iter()
+        .filter(|(key, n)| key.0 == busiest.0 && n.0 as f64 >= most as f64 * TWIN_CHAIN_SHARE)
+        .max_by_key(|(key, n)| (n.1, n.0, *key))
+        .map(|((pid, chain), _)| (pid, chain.to_string()))
+}
+
+/// Pacing values of one swap chain's frames, in order.
+fn chain_pacing(frames: &[Frame], pid: u32, chain: &str, display: bool) -> Vec<f64> {
+    frames
+        .iter()
+        .filter(|f| f.pid == pid && f.swap_chain == chain)
+        .filter_map(|f| if display { display_pacing(f) } else { Some(f.frame_ms) })
+        .collect()
 }
 
 /// A gap between display changes longer than this, while the game kept
@@ -396,6 +472,8 @@ pub struct SessionFrames {
     /// Every second, used when a session has no gameplay seconds at all.
     all_histogram: Histogram,
     reference_p50: Option<f64>,
+    /// The last closed second and its frames in order.
+    last_pacing: (i64, Vec<f64>),
     total_frames: u64,
     total_ms: f64,
     play_frames: u64,
@@ -417,6 +495,7 @@ pub struct SessionFrames {
     /// late are left out (re-closing it would count it twice).
     closed_through: Option<i64>,
     late_frames: u64,
+    overflowed: u64,
     /// Newest frame time received (wall ms): seconds close behind it.
     newest_at: Option<i64>,
     timing: Timing,
@@ -516,6 +595,7 @@ impl SessionFrames {
             histogram: Histogram::new(),
             all_histogram: Histogram::new(),
             reference_p50: None,
+            last_pacing: (i64::MIN, Vec::new()),
             total_frames: 0,
             total_ms: 0.0,
             play_frames: 0,
@@ -532,6 +612,7 @@ impl SessionFrames {
             gpu_busy: Mean::default(),
             closed_through: None,
             late_frames: 0,
+            overflowed: 0,
             newest_at: None,
             timing: Timing::default(),
             modes: HashMap::new(),
@@ -548,6 +629,12 @@ impl SessionFrames {
     /// A new PresentMon process starts its own clock.
     pub fn new_stream(&mut self) {
         self.offset_ms = None;
+    }
+
+    /// The capture lost this many present events (reported when it stops).
+    #[cfg_attr(not(windows), allow(dead_code))] // PresentMon only
+    pub fn add_overflowed(&mut self, events: u64) {
+        self.overflowed += events;
     }
 
     /// A stream whose frame times are on a clock that maps to wall time by a
@@ -732,15 +819,7 @@ impl SessionFrames {
     }
 
     fn close_second(&mut self, second: i64, frames: Vec<Frame>) {
-        // Busiest swap chain of this second.
-        let mut per_chain: HashMap<(u32, &str), u32> = HashMap::new();
-        for f in &frames {
-            *per_chain.entry((f.pid, f.swap_chain.as_str())).or_default() += 1;
-        }
-        let Some(((pid, chain), _)) = per_chain.into_iter().max_by_key(|(_, n)| *n) else {
-            return;
-        };
-        let chain = chain.to_string();
+        let Some((pid, chain)) = main_chain(&frames) else { return };
         let main: Vec<&Frame> = frames.iter().filter(|f| f.pid == pid && f.swap_chain == chain).collect();
 
         // Pacing = what reaches the screen: time between display changes of
@@ -750,20 +829,24 @@ impl SessionFrames {
         // (tracking off, most frames dropped) fall back to present intervals.
         // A display gap that only spans time off screen uses the present
         // interval instead (see `display_pacing`).
-        let shown: Vec<f64> = main.iter().filter_map(|f| display_pacing(f)).collect();
+        let shown = chain_pacing(&frames, pid, &chain, true);
         self.display_pacing = shown.len() * 2 >= main.len();
         self.main_chain = Some((pid, chain.clone()));
         let mut pacing: Vec<f64> = if self.display_pacing {
             shown
         } else {
-            main.iter().map(|f| f.frame_ms).collect()
+            chain_pacing(&frames, pid, &chain, false)
         };
+        let in_order = pacing.clone();
         pacing.sort_by(f64::total_cmp);
         let p50 = percentile_sorted(&pacing, 0.5);
         let reference = self.reference_p50.unwrap_or(p50);
         let present_sum: f64 = main.iter().map(|f| f.frame_ms).sum();
 
-        let stutters = pacing.iter().filter(|ms| is_stutter(**ms, reference)).count() as u32;
+        let before = if self.last_pacing.0 == second - 1 { std::mem::take(&mut self.last_pacing.1) } else { Vec::new() };
+        let after = self.open.get(&(second + 1)).map(|f| chain_pacing(f, pid, &chain, self.display_pacing)).unwrap_or_default();
+        let stutters = count_stutters(&before, &in_order, &after, reference);
+        self.last_pacing = (second, in_order);
         let mut displayed = Mean::default();
         let mut cpu = Mean::default();
         let mut gpu = Mean::default();
@@ -868,6 +951,7 @@ impl SessionFrames {
             avg_gpu_time_ms: self.gpu.get(),
             avg_gpu_busy_ms: self.gpu_busy.get(),
             late_frames: self.late_frames,
+            overflowed: self.overflowed,
         }
     }
 }
@@ -1149,6 +1233,100 @@ mod tests {
         assert_eq!(s.closed_through, None);
         s.close_until(QUIET_MS + 1_000, 3_000);
         assert_eq!(s.closed_through, Some(0));
+    }
+
+    #[test]
+    fn a_lasting_drop_is_a_lower_frame_rate_not_stutters() {
+        // RDR2 (session 345): 157 fps into a steady 33 fps screen, partway
+        // through a second; every frame of a second counted before.
+        let mut s = SessionFrames::new(0);
+        let mut t = 0.0;
+        let mut play = |s: &mut SessionFrames, ms: f64, n: usize| {
+            for _ in 0..n {
+                s.push(frame(1, "a", t, ms), 0);
+                t += ms;
+            }
+        };
+        play(&mut s, 6.4, 580); // to 3.7 s
+        play(&mut s, 30.0, 60);
+        play(&mut s, 6.4, 400);
+        s.close_all();
+        assert_eq!(s.summary().stutter_count, 0);
+    }
+
+    #[test]
+    fn freezes_and_uneven_frames_still_count() {
+        let even = vec![6.4; 150];
+        let count = |now: &[f64]| count_stutters(&even, now, &even, 6.4);
+        // One long freeze, and a short burst of slow frames.
+        assert_eq!(count(&[&even[..50], &[1500.0], &even[..50]].concat()), 1);
+        assert_eq!(count(&[&even[..50], &[40.0; 12], &even[..50]].concat()), 12);
+        // Spikes spread through a second.
+        assert_eq!(count(&[&even[..20], &[30.0], &even[..20], &[30.0], &even[..20]].concat()), 2);
+        // A freeze inside the slower pace is a stutter of that pace.
+        assert_eq!(count(&[&[30.0; 20][..], &[200.0], &[30.0; 20]].concat()), 1);
+        // The same pace split by the second's end: part of it lies in the next.
+        assert_eq!(count_stutters(&even, &[&even[..100], &[30.0; 10]].concat(), &[30.0; 30], 6.4), 0);
+        assert_eq!(count_stutters(&even, &[&even[..100], &[30.0; 10]].concat(), &even, 6.4), 10);
+    }
+
+    #[test]
+    fn a_copy_of_the_frames_that_reaches_the_screen_is_followed() {
+        // GTA IV with an HDR mod: the game's own chain is copied and only
+        // now and then displayed; the mod's chain shows every frame. The
+        // copy has a frame more in some seconds.
+        let mut s = SessionFrames::new(0);
+        for i in 0..471 {
+            let t = i as f64 * 6.37;
+            let mut own = frame(1, "0xGAME", t, 6.37);
+            own.displayed_ms = if i % 5 < 3 { Some(if i % 5 == 0 { 31.0 } else { 6.37 }) } else { None };
+            s.push(own, 0);
+            if i % 157 != 156 {
+                let mut shown = frame(1, "0xMOD", t + 0.1, 6.37);
+                shown.displayed_ms = Some(6.37);
+                s.push(shown, 0);
+            }
+        }
+        s.close_all();
+        let summary = s.summary();
+        assert_eq!((summary.stutter_count, summary.frames_displayed), (0, 468));
+        // Another process, or a chain with far fewer frames, is no twin.
+        let mut f = vec![frame(1, "a", 0.0, 5.0), frame(1, "a", 5.0, 5.0), frame(2, "b", 0.0, 5.0), frame(1, "c", 0.0, 5.0)];
+        f[0].displayed_ms = None;
+        f[1].displayed_ms = None;
+        assert_eq!(main_chain(&f), Some((1, "a".to_string())));
+    }
+
+    /// Replays a PresentMon CSV (UTF-8):
+    /// `SS_CSV=<file> cargo test --lib replays_a_recording -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a recording"]
+    fn replays_a_recording() {
+        let text = std::fs::read_to_string(std::env::var("SS_CSV").expect("SS_CSV")).unwrap();
+        let mut lines = text.lines();
+        let cols = Columns::from_header(lines.next().unwrap().trim_start_matches('\u{feff}')).unwrap();
+        let mut s = SessionFrames::new(0);
+        for f in lines.filter_map(|l| parse_row(&cols, l)) {
+            s.push(f, 0);
+        }
+        s.close_all();
+        let r = s.summary();
+        println!(
+            "{} frames, {} displayed, avg {:.1}, 1% {:.1}, 0.1% {:.1}, stutters {}, loading {} s, {:?}",
+            r.frames_presented, r.frames_displayed, r.avg_fps.unwrap_or(0.0), r.low_1pct_fps.unwrap_or(0.0),
+            r.low_01pct_fps.unwrap_or(0.0), r.stutter_count, r.loading_seconds, r.present_mode
+        );
+    }
+
+    #[test]
+    fn overflowed_events_add_up_across_captures() {
+        // PresentMon restarts when a launcher starts the game's exe.
+        let mut frames = SessionFrames::new(0);
+        assert_eq!(frames.summary().overflowed, 0);
+        frames.add_overflowed(3656);
+        frames.new_stream();
+        frames.add_overflowed(4);
+        assert_eq!(frames.summary().overflowed, 3660);
     }
 
     #[test]

@@ -1,8 +1,8 @@
 # SessionScope: notes for Claude
 
-SessionScope is a game performance tracker: it notices when a game starts, records the session (frame times, CPU, GPU, temperatures, memory) and shows summaries, trends and comparisons per game. Tauri 2 + React 18 + Vite 6 + Tailwind 4, Rust core with SQLite. The Windows app is released (1.6.0); the README describes what it does.
+SessionScope is a game performance tracker: it notices when a game starts, records the session (frame times, CPU, GPU, temperatures, memory) and shows summaries, trends and comparisons per game. Tauri 2 + React 18 + Vite 6 + Tailwind 4, Rust core with SQLite. 2.0.0 is released for Windows and Linux (2026-12-21); the README describes what it does.
 
-This branch, `linux`, is the start of a Linux version. The maintainer dual-boots Windows 11 and **Bazzite** (Fedora Atomic, KDE Plasma on Wayland, NVIDIA RTX 5080) and plays in **desktop mode**. Gamescope / Game Mode comes later, if at all.
+**On Bazzite now? Start with "Next: 2.0.1" below.** The maintainer dual-boots Windows 11 and **Bazzite** (Fedora Atomic, KDE Plasma on Wayland, NVIDIA RTX 5080) and plays in **desktop mode**. Gamescope / Game Mode comes later, if at all.
 
 ## Working rules
 
@@ -14,6 +14,35 @@ This branch, `linux`, is the start of a Linux version. The maintainer dual-boots
 - The overlay must not depend on RTSS or MangoHud. They may sit next to it, nothing more.
 - Show the maintainer results from real runs (logs, readings) rather than assuming code works. They test games themselves and report back.
 - End a turn with one question only when the next decision is theirs.
+
+## Next: 2.0.1 (written on Windows, 2026-12-22)
+
+Pull request https://github.com/GreatDanish1026/SessionScope/pull/1, branch `presentmon-ring-buffer` into `main`: written and tested on Windows only. **Not built or tested on Linux yet, not merged, not released.** `linux` and `main` were both at 0a3f334 when it was made.
+
+What it changes (details in the pull request and CHANGELOG.md):
+- Windows only: PresentMon's ring is 65536; lost events are logged, and the session gets `capture_status` "incomplete" with a notice on its page.
+- Shared, so Linux too:
+  - `framestats::count_stutters`: a slower pace that lasts 1 s or more is judged by its own median.
+  - `framestats::main_chain`: of two swap chains in one process with nearly the same frame count, the one with more displayed frames is measured. The Vulkan layer has no display times (`displayed_ms` is None), so on Linux it stays the busiest, as before.
+  - `idle::rescore_drops_once` (setting `rate_drops_rescored_1`): corrects stored stutter counts once, at the first start. It can't be undone.
+  - `analysis::hitches`: "Read burst first" / "No clue from reads" / "No extra reads" instead of "Reading data" (asset streaming). Bursts near more than 25 % of the smooth seconds (`READS_COMMON_PCT`) are no clue.
+
+**On Bazzite, before merging:**
+1. `git fetch`, check `git status` is clean, then `git switch presentmon-ring-buffer`.
+2. In ssdev: `./build.sh --test`, then `./build.sh`. No new warnings. Expect 6 more tests than before: `a_lasting_drop_is_a_lower_frame_rate_not_stutters`, `freezes_and_uneven_frames_still_count`, `a_copy_of_the_frames_that_reaches_the_screen_is_followed`, `overflowed_events_add_up_across_captures`, `stored_rate_drops_lose_their_false_stutters`, `reads_are_no_hint_when_smooth_play_has_them_too`. The PresentMon tests are Windows only.
+3. The one-time correction **on a copy of the database first**: `SS_DB=<copy> cargo test --lib rate_drops_on_copy -- --ignored --nocapture` lists every session it changes. Look at a few of those seconds: they should be a steady lower frame rate, not freezes. (Windows: 814 stutters in 19 sessions.) Any run of the new app on the real data applies it for good, so keep a backup of the database, and use `SESSIONSCOPE_DATA_DIR=<folder with a copy>` for debug runs.
+4. Worst hitches on that copy: `rchar` counts reads from the page cache, so bursts may be common in most games here and nearly everything may say "No clue from reads". See whether 25 % suits Linux, and show the maintainer before changing it.
+5. The maintainer plays one game with the layer: frames come in, stutters look right, and a menu or cutscene at a lower frame rate adds none.
+6. Write the results here, commit, and ask before pushing.
+
+**Then, asking the maintainer before each step that leaves the machine:**
+1. Merge the pull request; bring `linux` up to `main` (fast-forward).
+2. On **Windows first**: `.\build.ps1 -Release` at the merged commit. It writes `release\v2.0.1` with a Windows-only `latest.json` and would overwrite a merged one.
+3. On Bazzite, at the same commit: copy Windows' `release\v2.0.1\latest.json` into `release/v2.0.1/`, then `./build.sh --release` in ssdev. Check that `latest.json` lists `windows-x86_64` and `linux-x86_64` and that both signatures verify.
+4. GitHub release v2.0.1: tag, both installers, their `.sig` files and the merged `latest.json`.
+5. **First real AppImage update:** leave the installed 2.0.0 in `~/Applications` alone until then, and let it update itself to 2.0.1. Check that it starts, that the layer and menu entry are current, and that capture works. The file keeps its place; see whether its 2.0.0 name confuses anything. On Windows, check that the installed copy offers 2.0.1.
+
+After 2.0.1, ideas not started: a hitch recorder (a short system trace saved around a big freeze, for any game), and leaving "incomplete" sessions out of trends, comparisons and experiments.
 
 ## Back on Windows: checklist (written 2026-12-17)
 
