@@ -28,6 +28,7 @@ mod tracker;
 mod version;
 mod whats_new;
 mod setup;
+mod dxvk;
 mod experiments;
 pub mod gamedriver;
 mod nvdrs;
@@ -820,6 +821,7 @@ struct GameExperiments {
 async fn get_experiments(app: tauri::AppHandle, game_id: i64) -> CmdResult<GameExperiments> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
+        dxvk::warm(with_db(&state, |conn| Ok(dxvk::to_read(conn, game_id)))?);
         with_db(&state, |conn| Ok(GameExperiments { offers: experiments::offers(conn, game_id), experiments: experiments::list(conn, game_id) }))
     })
     .await
@@ -829,6 +831,9 @@ async fn get_experiments(app: tauri::AppHandle, game_id: i64) -> CmdResult<GameE
 #[tauri::command]
 async fn start_experiment(app: tauri::AppHandle, game_id: i64, name: String, trial: Option<String>) -> CmdResult<i64> {
     off_main(app, move |state| {
+        if name == dxvk::DXVK {
+            dxvk::warm(with_db(state, |conn| Ok(dxvk::to_read(conn, game_id)))?);
+        }
         let result = with_db(state, |conn| experiments::start(conn, game_id, &name, trial.clone()));
         state.log.line(format!(
             "Experiment {name} ({}) for game {game_id}: {}",
@@ -1065,6 +1070,7 @@ pub fn run() {
             overlay::init(app.handle(), overlay_settings);
             {
                 let state = app.state::<AppState>();
+                dxvk::init(app.handle());
                 art::init(app.handle(), state.db_path.clone(), state.data_dir.clone(), state.log.clone());
             }
             {

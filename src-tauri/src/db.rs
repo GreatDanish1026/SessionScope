@@ -285,6 +285,18 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX experiments_game ON experiments(game_id, started_at);
     "#,
+    // 19: DXVK files added to a game's folder. No link to games(id): the
+    // record must outlive the game's row, or the files could not be undone.
+    r#"
+    CREATE TABLE dxvk_installs (
+        game_id      INTEGER PRIMARY KEY,
+        dir          TEXT NOT NULL,
+        exe_name     TEXT NOT NULL,
+        version      TEXT NOT NULL,
+        installed_at INTEGER NOT NULL,          -- unix ms
+        files        TEXT NOT NULL              -- JSON: [[name, sha256], ...]
+    );
+    "#,
 ];
 
 const LOADING_MIGRATION: i64 = 7;

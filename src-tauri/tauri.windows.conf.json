@@ -8,6 +8,13 @@
       "resources/tools/PresentMon-LICENSE.txt": "resources/tools/PresentMon-LICENSE.txt",
       "resources/tools/SessionScopeOverlay.dll": "resources/tools/SessionScopeOverlay.dll",
       "resources/tools/SessionScopeOverlay-THIRD-PARTY.txt": "resources/tools/SessionScopeOverlay-THIRD-PARTY.txt",
+      "resources/dxvk/LICENSE.txt": "resources/dxvk/LICENSE.txt",
+      "resources/dxvk/x32/d3d9.dll": "resources/dxvk/x32/d3d9.dll",
+      "resources/dxvk/x32/d3d11.dll": "resources/dxvk/x32/d3d11.dll",
+      "resources/dxvk/x32/dxgi.dll": "resources/dxvk/x32/dxgi.dll",
+      "resources/dxvk/x64/d3d9.dll": "resources/dxvk/x64/d3d9.dll",
+      "resources/dxvk/x64/d3d11.dll": "resources/dxvk/x64/d3d11.dll",
+      "resources/dxvk/x64/dxgi.dll": "resources/dxvk/x64/dxgi.dll",
       "pawnio/AMDFamily17.bin": "pawnio/AMDFamily17.bin",
       "pawnio/IntelMSR.bin": "pawnio/IntelMSR.bin",
       "pawnio/README.md": "pawnio/README.md"

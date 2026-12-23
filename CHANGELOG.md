@@ -2,8 +2,10 @@
 
 SessionScope shows the newest section once after it updates itself (Settings → About → What's new shows it again). Each section is also the release's notes on GitHub.
 
-## 2.0.1
+## 2.1.0
 
+- **DXVK for older games (experimental, Windows):** some DirectX 9 and 11 games drop in busy scenes while the graphics card has room to spare. DXVK runs them on Vulkan, which can lift those moments: Resident Evil 6's benchmark had 45% better 1% lows, though its average was 5% lower. BioShock Infinite, limited by the graphics card, got 31% slower. So it is off by default and offered per game under Experiments, with a hint from your own sessions on whether it is likely to help and a verdict on the slowest 1% of frames after you have played with it.
+- **Your game's files stay as they are:** DXVK is added next to them, never over them, and Undo takes out exactly what was added. SessionScope won't add it to games with known anti-cheat, ReShade or another mod in the same place, or to 32-bit games limited to 2 GB of memory.
 - **Very fast games record correctly on Windows:** at several hundred fps, frames could go missing, which showed up as a far lower frame rate and stutters that never happened (GTA IV without a frame cap lost about 40% of its frames). If frames are ever lost again, the session's page says its numbers are unreliable. Sessions already recorded that way can't be repaired.
 - **Fewer false stutters when the frame rate drops:** going from 157 fps to a steady 33 fps, as in a menu or cutscene, counted every frame for a second as a stutter. A lower frame rate that lasts is no longer a stutter; freezes and uneven frames still are. Sessions you already have are corrected once where it is clear.
 - **Games with an HDR mod:** some mods show each frame a second time in a window of their own. SessionScope now measures the one on your screen; the hidden one gave stutters and low 1% lows that weren't there.

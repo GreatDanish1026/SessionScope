@@ -41,6 +41,25 @@ function Build-Overlay {
     Copy-Item overlay-hook\bin\SessionScopeOverlay.dll src-tauri\resources\tools\ -Force
 }
 
+# DXVK for the per-game experiment: the official release, checked against a fixed hash.
+function Get-Dxvk {
+    $version = '3.2.1' # also dxvk.rs VERSION
+    $hash = '18798917339c189a6b310f7f72a52fb85bbffc3b2c947b7934b5d271e522405c'
+    $dir = 'src-tauri\resources\dxvk'
+    $archive = "$dir\dxvk-$version.tar.gz"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    if (-not (Test-Path $archive)) {
+        Write-Host "==> DXVK $version" -ForegroundColor Cyan
+        Invoke-WebRequest "https://github.com/doitsujin/dxvk/releases/download/v$version/dxvk-$version.tar.gz" -OutFile $archive -UseBasicParsing
+    }
+    if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $hash) { throw "$archive is not the expected file: delete it and build again" }
+    # Always unpacked again, so the files are certain to be the checked ones.
+    & "$env:SystemRoot\System32\tar.exe" -xzf $archive -C $dir --strip-components=1 "dxvk-$version/x32" "dxvk-$version/x64"
+    if ($LASTEXITCODE -ne 0) { throw 'Unpacking DXVK failed' }
+    Copy-Item src-tauri\licenses\DXVK-LICENSE.txt "$dir\LICENSE.txt" -Force
+}
+Get-Dxvk
+
 if ($Test) {
     Invoke-Step 'cargo test' { cargo test --manifest-path src-tauri/Cargo.toml }
     return

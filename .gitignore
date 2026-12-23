@@ -10,5 +10,8 @@ overlay-hook/bin/
 overlay-hook/obj/
 src-tauri/resources/tools/SessionScopeOverlay.dll
 
+# DXVK's files are fetched by build.ps1 (pinned version and hash).
+src-tauri/resources/dxvk/
+
 # Signing keys never belong in the repo (the updater key lives in %USERPROFILE%\.tauri).
 *.key

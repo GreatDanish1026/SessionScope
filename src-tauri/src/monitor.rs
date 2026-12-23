@@ -717,7 +717,8 @@ impl Worker {
                             self.log.line(format!("  No frames from {exe}: {}", crate::overlay::NO_LAYER));
                         }
                         let read_at = Instant::now();
-                        let state = crate::pccheck::session_state(&exe, Some(pid));
+                        let mut state = crate::pccheck::session_state(&exe, Some(pid));
+                        state.extend(crate::dxvk::session_state(conn, game_id));
                         crate::pccheck::save_session_state(conn, session_id, &state);
                         let list: Vec<String> = state.iter().map(|(n, v)| format!("{n}: {v}")).collect();
                         if !list.is_empty() {

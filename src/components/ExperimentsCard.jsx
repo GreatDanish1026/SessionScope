@@ -94,9 +94,13 @@ function Running({ e, onDone, busy }) {
   );
 }
 
-function Offer({ offer, avgFps, onStart, busy }) {
+const HINT_COLORS = { try: "var(--color-good)", unclear: "var(--color-ink-2)", no: "var(--color-warning)" };
+
+function Offer({ offer, avgFps, onStart, busy, playing }) {
   const suggested = avgFps ? Math.max(30, Math.floor((avgFps * 0.92) / 5) * 5) : 60;
   const [fps, setFps] = useState(String(suggested));
+  // DXVK changes files the running game has open.
+  const waits = offer.name === "DXVK" && playing;
   const isCap = offer.name === "Frame cap (driver)";
   return (
     <div className="flex items-start gap-4 border-t border-[var(--color-hairline)] py-3 first:border-t-0">
@@ -106,6 +110,13 @@ function Offer({ offer, avgFps, onStart, busy }) {
           <span className="ml-2 text-xs text-[var(--color-ink-3)]">now {offer.current}</span>
         </div>
         <p className="mt-0.5 text-xs text-[var(--color-ink-3)]">{offer.detail}</p>
+        {offer.hint && (
+          <p className="mt-1 text-xs" style={{ color: HINT_COLORS[offer.hint.level] }}>
+            {offer.hint.text}
+          </p>
+        )}
+        {offer.blocked && <p className="mt-1 text-xs text-[var(--color-warning)]">Can't be used here: {offer.blocked}</p>}
+        {waits && !offer.blocked && <p className="mt-1 text-xs text-[var(--color-ink-3)]">Close the game to change this.</p>}
       </div>
       <div className="flex shrink-0 items-center gap-2">
         {isCap && (
@@ -122,13 +133,15 @@ function Offer({ offer, avgFps, onStart, busy }) {
             fps
           </label>
         )}
-        <button
-          disabled={busy}
-          onClick={() => onStart(offer.name, isCap ? fps : null)}
-          className="rounded-lg bg-[var(--color-raised)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--color-axis)] disabled:opacity-50"
-        >
-          Try it
-        </button>
+        {!offer.blocked && (
+          <button
+            disabled={busy || waits}
+            onClick={() => onStart(offer.name, isCap ? fps : null)}
+            className="rounded-lg bg-[var(--color-raised)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--color-axis)] disabled:opacity-50"
+          >
+            {offer.name === "DXVK" && offer.current === "on" ? "Turn off" : "Try it"}
+          </button>
+        )}
       </div>
     </div>
   );
@@ -178,9 +191,9 @@ export default function ExperimentsCard({ gameId, avgFps, playing }) {
       ) : (
         <div>
           {data.offers.map((o) => (
-            <Offer key={o.name} offer={o} avgFps={avgFps} busy={busy} onStart={(name, trial) => run(startExperiment(gameId, name, trial))} />
+            <Offer key={o.name} offer={o} avgFps={avgFps} busy={busy} playing={playing} onStart={(name, trial) => run(startExperiment(gameId, name, trial))} />
           ))}
-          {playing && data.offers.some((o) => o.appliedByApp) && (
+          {playing && data.offers.some((o) => o.appliedByApp && o.name !== "DXVK") && (
             <p className="mt-2 text-xs text-[var(--color-ink-3)]">Driver changes take effect the next time the game starts.</p>
           )}
         </div>

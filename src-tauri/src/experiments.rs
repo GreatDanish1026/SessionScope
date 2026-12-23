@@ -8,6 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::compare::{self, Comparison};
+use crate::dxvk::DXVK;
 use crate::pccheck::{FRAME_CAP, MEMORY_INTEGRITY, RESIZABLE_BAR, SMT};
 
 /// Gameplay each side needs before a verdict.
@@ -20,6 +21,8 @@ const MAX_BASELINE_SESSIONS: usize = 10;
 const DEFAULT_SPREAD: f64 = 0.04;
 /// Differences smaller than this share are "about the same" however steady.
 const MIN_EFFECT: f64 = 0.02;
+/// DXVK changes a game's files: a gain has to be worth that.
+const DXVK_MIN_GAIN_PCT: f64 = 5.0;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,7 +52,7 @@ pub struct Experiment {
 pub struct Judgement {
     /// notEnough | better | worse | same
     pub verdict: String,
-    /// What was judged: "average fps" or "smoothness".
+    /// What was judged: "average fps", "smoothness" or the slowest frames.
     pub measure: String,
     /// Change in that measure, percent (trial against baseline).
     pub change_pct: Option<f64>,
@@ -65,6 +68,10 @@ pub struct Offer {
     pub title: String,
     pub detail: String,
     pub applied_by_app: bool,
+    /// Why it can't be tried in this game.
+    pub blocked: Option<String>,
+    /// Whether it is likely to help, from the game's recorded play.
+    pub hint: Option<crate::dxvk::Hint>,
 }
 
 fn now_ms() -> i64 {
@@ -86,6 +93,27 @@ fn flip(v: &str) -> &'static str {
 fn live_state(conn: &Connection, game_id: i64) -> Vec<(String, String)> {
     let exes = crate::gamedriver::game_exes(conn, game_id);
     crate::pccheck::session_state(exes.first().map(String::as_str).unwrap_or(""), None)
+}
+
+fn dxvk_offer(conn: &Connection, game_id: i64) -> Option<Offer> {
+    let o = crate::dxvk::offer(conn, game_id)?;
+    let current = if o.on { "on" } else { "off" };
+    let detail = match o.api {
+        None => "SessionScope takes its DXVK files out of the game's folder again; Undo puts them back.".to_string(),
+        Some(api) => format!(
+            "DXVK runs this {api} game on Vulkan, which can lift the slow moments of older games. SessionScope adds DXVK {} to the game's folder without replacing anything; Undo takes it out. The first session can stutter while it prepares. On an HDR desktop the picture can look darker. Don't use it in online games: some ban added files. Judged on the slowest 1 % of frames.",
+            crate::dxvk::VERSION
+        ),
+    };
+    Some(Offer {
+        name: DXVK.into(),
+        title: format!("DXVK {} (experimental)", flip(current)),
+        current: current.into(),
+        detail,
+        applied_by_app: true,
+        blocked: o.blocked,
+        hint: o.hint,
+    })
 }
 
 pub fn offers(conn: &Connection, game_id: i64) -> Vec<Offer> {
@@ -121,8 +149,11 @@ pub fn offers(conn: &Connection, game_id: i64) -> Vec<Offer> {
             title,
             detail,
             applied_by_app: by_app,
+            blocked: None,
+            hint: None,
         });
     }
+    out.extend(dxvk_offer(conn, game_id));
     out
 }
 
@@ -130,11 +161,20 @@ fn judged_by_smoothness(name: &str) -> bool {
     name == FRAME_CAP
 }
 
+/// Changed (and put back) by SessionScope itself.
+fn applied_by_app(name: &str) -> bool {
+    [FRAME_CAP, RESIZABLE_BAR, DXVK].contains(&name)
+}
+
 pub fn start(conn: &Connection, game_id: i64, name: &str, trial: Option<String>) -> Result<i64, String> {
     if active(conn, game_id)?.is_some() {
         return Err("This game already has an experiment running: finish it first.".into());
     }
-    let state = live_state(conn, game_id);
+    let state = if name == DXVK {
+        vec![(DXVK.to_string(), if crate::dxvk::is_on(conn, game_id) { "on" } else { "off" }.to_string())]
+    } else {
+        live_state(conn, game_id)
+    };
     let baseline = state
         .iter()
         .find(|(n, _)| n == name)
@@ -159,6 +199,10 @@ pub fn start(conn: &Connection, game_id: i64, name: &str, trial: Option<String>)
             crate::gamedriver::set(conn, game_id, "resizableBar", Some(on as u32))?;
             (flip(&baseline).to_string(), restore)
         }
+        DXVK => {
+            crate::dxvk::set(conn, game_id, baseline != "on")?;
+            (flip(&baseline).to_string(), None)
+        }
         MEMORY_INTEGRITY | SMT => (flip(&baseline).to_string(), None),
         other => return Err(format!("{other} can't be tested.")),
     };
@@ -169,7 +213,12 @@ pub fn start(conn: &Connection, game_id: i64, name: &str, trial: Option<String>)
         "INSERT INTO experiments (game_id, name, baseline, trial, started_at, restore) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![game_id, name, baseline, trial, now_ms(), restore],
     )
-    .map_err(|e| format!("Could not save the experiment: {e}"))?;
+    .map_err(|e| {
+        if name == DXVK {
+            let _ = crate::dxvk::set(conn, game_id, baseline == "on");
+        }
+        format!("Could not save the experiment: {e}")
+    })?;
     Ok(conn.last_insert_rowid())
 }
 
@@ -186,11 +235,11 @@ fn active(conn: &Connection, game_id: i64) -> Result<Option<i64>, String> {
 /// Ends an experiment: keep the trial setting, or undo it (driver settings
 /// go back to what the game had; Windows settings are the user's to change).
 pub fn finish(conn: &Connection, id: i64, keep: bool) -> Result<(), String> {
-    let (game_id, name, restore, ended): (i64, String, Option<u32>, Option<i64>) = conn
+    let (game_id, name, restore, ended, baseline): (i64, String, Option<u32>, Option<i64>, String) = conn
         .query_row(
-            "SELECT game_id, name, restore, ended_at FROM experiments WHERE id = ?1",
+            "SELECT game_id, name, restore, ended_at, baseline FROM experiments WHERE id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .map_err(|_| "Unknown experiment".to_string())?;
     if ended.is_some() {
@@ -200,6 +249,7 @@ pub fn finish(conn: &Connection, id: i64, keep: bool) -> Result<(), String> {
         match name.as_str() {
             FRAME_CAP => crate::gamedriver::set(conn, game_id, "frameCap", restore)?,
             RESIZABLE_BAR => crate::gamedriver::set(conn, game_id, "resizableBar", restore)?,
+            DXVK => crate::dxvk::set(conn, game_id, baseline == "on")?,
             _ => {}
         }
     }
@@ -245,7 +295,8 @@ fn runs(conn: &Connection, game_id: i64, name: &str) -> Vec<Run> {
             gameplay_ms: r.get::<_, i64>(2)?.max(0),
             avg_fps: r.get(3)?,
             low_1pct_fps: r.get(4)?,
-            state: r.get(5)?,
+            // Recorded only since DXVK was first tried: before that it was off.
+            state: r.get::<_, Option<String>>(5)?.or_else(|| (name == DXVK).then(|| "off".to_string())),
         })
     })
     .map(|rows| rows.flatten().filter(|r| r.gameplay_ms >= MIN_SESSION_MS).collect())
@@ -355,7 +406,7 @@ fn load(conn: &Connection, game_id: i64) -> Vec<Experiment> {
         Ok(Experiment {
             id: r.get(0)?,
             game_id,
-            applied_by_app: name == FRAME_CAP || name == RESIZABLE_BAR,
+            applied_by_app: applied_by_app(&name),
             name,
             baseline: r.get(2)?,
             trial: r.get(3)?,
@@ -389,8 +440,11 @@ pub fn list(conn: &Connection, game_id: i64) -> Vec<Experiment> {
         let ids = |v: &[&Run]| v.iter().map(|r| r.id).collect::<Vec<_>>();
         let cmp = compare::compare_sessions(conn, game_id, &ids(&base), &ids(&trial)).ok();
         let smooth = judged_by_smoothness(&e.name);
+        let lows = e.name == DXVK;
         let value = |r: &&Run| {
-            if smooth {
+            if lows {
+                r.low_1pct_fps
+            } else if smooth {
                 r.low_1pct_fps.map(|l| l / r.avg_fps)
             } else {
                 Some(r.avg_fps)
@@ -399,7 +453,9 @@ pub fn list(conn: &Connection, game_id: i64) -> Vec<Experiment> {
         let bv: Vec<f64> = base.iter().filter_map(value).collect();
         let tv: Vec<f64> = trial.iter().filter_map(value).collect();
         let pick = |g: &crate::compare::GroupStats| {
-            if smooth {
+            if lows {
+                g.low_1pct_fps
+            } else if smooth {
                 g.low_1pct_fps.zip(g.avg_fps).map(|(l, a)| l / a)
             } else {
                 g.avg_fps
@@ -410,7 +466,13 @@ pub fn list(conn: &Connection, game_id: i64) -> Vec<Experiment> {
             .map(|c| (pick(&c.a).unwrap_or(0.0), pick(&c.b).unwrap_or(0.0)))
             .unwrap_or((0.0, 0.0));
         e.result = Some(judge(
-            if smooth { "smoothness" } else { "average fps" },
+            if lows {
+                "in the slowest 1 % of frames"
+            } else if smooth {
+                "smoothness"
+            } else {
+                "average fps"
+            },
             &bv,
             &tv,
             e.baseline_ms,
@@ -418,7 +480,20 @@ pub fn list(conn: &Connection, game_id: i64) -> Vec<Experiment> {
             a,
             b,
         ));
+        // Better lows can come with a lower average: say so.
+        if let (true, Some(r), Some(c)) = (lows, e.result.as_mut(), cmp.as_ref()) {
+            if r.verdict == "better" && r.change_pct.is_some_and(|p| p < DXVK_MIN_GAIN_PCT) {
+                r.verdict = "same".into();
+                r.text = format!("A small gain: {:+.1} % {}, hardly noticeable.", r.change_pct.unwrap_or(0.0), r.measure);
+            }
+            if let (true, Some(x), Some(y)) = (r.verdict != "notEnough", c.a.avg_fps, c.b.avg_fps) {
+                r.text += &format!(" Average fps: {:+.1} %.", (y / x - 1.0) * 100.0);
+            }
+        }
         e.comparison = cmp;
+        if e.ended_at.is_none() && lows && e.trial == "on" {
+            e.to_do = crate::dxvk::trouble(conn, game_id, e.started_at);
+        }
         if e.ended_at.is_none() && !e.applied_by_app {
             let now = live.iter().find(|(n, _)| n == &e.name).map(|(_, v)| v.as_str());
             if now != Some(e.trial.as_str()) {
@@ -483,6 +558,53 @@ mod tests {
         assert_eq!(j.verdict, "same");
         let j = judge("average fps", &steady, &[90.0, 91.0], 3_600_000, 3_600_000, 100.0, 90.5);
         assert_eq!(j.verdict, "worse");
+    }
+
+    #[test]
+    fn dxvk_is_judged_on_the_slowest_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = crate::db::open(&dir.path().join("t.db")).unwrap();
+        conn.execute("INSERT INTO games (id, name, store, created_at) VALUES (1, 'Old', 'manual', 0)", []).unwrap();
+        let hour = 3_600_000i64;
+        // Two sessions from before (no DXVK state recorded), two with it:
+        // a lower average, far better lows.
+        for (id, avg, low) in [(1i64, 280.0, 68.0), (2, 282.0, 69.0), (3, 267.0, 99.0), (4, 266.0, 98.0)] {
+            let start = id * 2 * hour;
+            conn.execute(
+                "INSERT INTO sessions (id, game_id, started_at, ended_at, avg_fps, low_1pct_fps) VALUES (?1, 1, ?2, ?3, ?4, ?5)",
+                params![id, start, start + hour, avg, low],
+            )
+            .unwrap();
+            let mut h = crate::framestats::Histogram::new();
+            (0..990).for_each(|_| h.add(1000.0 / avg));
+            (0..10).for_each(|_| h.add(1000.0 / low));
+            conn.execute(
+                "INSERT INTO frame_histograms (session_id, bucket_ms, counts, overflow_count, overflow_sum_ms) VALUES (?1, 0.1, ?2, 0, 0)",
+                params![id, h.counts_blob()],
+            )
+            .unwrap();
+            if id >= 3 {
+                conn.execute("INSERT INTO session_system VALUES (?1, 'DXVK', 'on')", [id]).unwrap();
+            }
+        }
+        let start = |trial: &str, base: &str, at: i64| {
+            conn.execute("DELETE FROM experiments", []).unwrap();
+            conn.execute(
+                "INSERT INTO experiments (game_id, name, baseline, trial, started_at) VALUES (1, 'DXVK', ?1, ?2, ?3)",
+                params![base, trial, at],
+            )
+            .unwrap();
+        };
+        start("on", "off", 5 * hour);
+        let e = &list(&conn, 1)[0];
+        assert_eq!((e.baseline_ms, e.trial_ms), (2 * hour, 2 * hour));
+        let r = e.result.as_ref().unwrap();
+        println!("{}", r.text);
+        assert_eq!(r.verdict, "better");
+        assert!(r.text.contains("slowest 1 %") && r.text.contains("Average fps: -"), "{}", r.text);
+        // Trying "off" later: sessions from before DXVK don't count as "on".
+        start("off", "on", 9 * hour);
+        assert_eq!(list(&conn, 1)[0].baseline_ms, 2 * hour);
     }
 
     #[test]

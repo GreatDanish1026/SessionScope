@@ -382,6 +382,7 @@ const CREDITS = isLinux
       ["React", "Meta", "MIT", "interface"],
       ["Lucide", "Lucide contributors", "ISC", "icons"],
       ["PawnIO modules", "namazso", "LGPL-2.1", "CPU temperature"],
+      ["DXVK 3.2.1", "Philip Rebohle and contributors", "zlib", "DirectX 9 and 11 on Vulkan"],
       ["Dear ImGui", "Omar Cornut", "MIT", "in-game overlay"],
       ["MinHook", "Tsuda Kageyu", "BSD-2-Clause", "in-game overlay"],
     ];
