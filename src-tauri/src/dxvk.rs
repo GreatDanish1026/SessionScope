@@ -371,10 +371,8 @@ pub fn init(app: &tauri::AppHandle) {
 }
 
 fn source() -> Option<PathBuf> {
-    let mut list: Vec<PathBuf> = SOURCE.get().cloned().into_iter().collect();
-    #[cfg(debug_assertions)]
-    list.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources").join("dxvk"));
-    list.into_iter().find(|p| p.is_dir())
+    let dev = cfg!(debug_assertions).then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("resources").join("dxvk"));
+    SOURCE.get().cloned().into_iter().chain(dev).find(|p| p.is_dir())
 }
 
 fn sha(bytes: &[u8]) -> String {

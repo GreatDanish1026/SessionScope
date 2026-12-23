@@ -17,17 +17,18 @@ SessionScope is a game performance tracker: it notices when a game starts, recor
 
 ## Next: 2.1.0 (written on Windows, 2026-12-22)
 
-Pull request https://github.com/GreatDanish1026/SessionScope/pull/1, branch `presentmon-ring-buffer` into `main`: written and tested on Windows only. **Not built or tested on Linux yet, not merged, not released.** `linux` and `main` were both at 0a3f334 when it was made.
+Branch **`release-2.1.0`** on GitHub, made from `presentmon-ring-buffer`: written and tested on Windows only. **Not built or tested on Linux yet, not merged, not released.** `linux` and `main` were both at 0a3f334 when it was pushed.
 
-**2.0.1 was never released: its fixes ship in 2.1.0**, on the local branch `release-2.1.0`, made from `presentmon-ring-buffer`.
+**2.0.1 was never released: its fixes ship in 2.1.0.** Pull request https://github.com/GreatDanish1026/SessionScope/pull/1 (`presentmon-ring-buffer` into `main`) holds only those fixes and still says 2.0.1; `release-2.1.0` contains all of it plus the DXVK experiment. Test `release-2.1.0`, not the pull request's branch.
 
 DXVK experiment (`dxvk.rs`, `experiments.rs`, `ExperimentsCard.jsx`), Windows only:
 - `build.ps1` fetches DXVK 3.2.1 into `src-tauri/resources/dxvk` (ignored by git) and checks its hash. Version and hash are in `build.ps1`, the version also in `dxvk.rs`.
 - Tested with unit tests and temporary folders only. **No game has been started with it yet.** Next: one DirectX 9 and one DirectX 11 game, turn on, play, undo.
 - Known limit: ReShade's Vulkan layer is only looked up in its own app list; other Vulkan layers aren't checked.
-- On Linux nothing is offered; `cargo test` runs its tests there too.
+- Database migration 19 adds `dxvk_installs`, on Linux too. **An older SessionScope can't open a database that 2.1.0 has opened.**
+- On Linux nothing is offered (`dxvk::offer` returns None, Proton already uses DXVK) and no DXVK files are bundled or downloaded. The module and its tests still compile and run there.
 
-What it changes (details in the pull request and CHANGELOG.md):
+The fixes from 2.0.1 (details in the pull request and CHANGELOG.md):
 - Windows only: PresentMon's ring is 65536; lost events are logged, and the session gets `capture_status` "incomplete" with a notice on its page.
 - Shared, so Linux too:
   - `framestats::count_stutters`: a slower pace that lasts 1 s or more is judged by its own median.
@@ -35,16 +36,23 @@ What it changes (details in the pull request and CHANGELOG.md):
   - `idle::rescore_drops_once` (setting `rate_drops_rescored_1`): corrects stored stutter counts once, at the first start. It can't be undone.
   - `analysis::hitches`: "Read burst first" / "No clue from reads" / "No extra reads" instead of "Reading data" (asset streaming). Bursts near more than 25 % of the smooth seconds (`READS_COMMON_PCT`) are no clue.
 
-**On Bazzite, before merging:**
-1. `git fetch`, check `git status` is clean, then `git switch release-2.1.0`.
-2. In ssdev: `./build.sh --test`, then `./build.sh`. No new warnings. Expect the 6 tests of the 2.0.1 fixes and the DXVK ones as new: `a_lasting_drop_is_a_lower_frame_rate_not_stutters`, `freezes_and_uneven_frames_still_count`, `a_copy_of_the_frames_that_reaches_the_screen_is_followed`, `overflowed_events_add_up_across_captures`, `stored_rate_drops_lose_their_false_stutters`, `reads_are_no_hint_when_smooth_play_has_them_too`. The PresentMon tests are Windows only.
-3. The one-time correction **on a copy of the database first**: `SS_DB=<copy> cargo test --lib rate_drops_on_copy -- --ignored --nocapture` lists every session it changes. Look at a few of those seconds: they should be a steady lower frame rate, not freezes. (Windows: 814 stutters in 19 sessions.) Any run of the new app on the real data applies it for good, so keep a backup of the database, and use `SESSIONSCOPE_DATA_DIR=<folder with a copy>` for debug runs.
-4. Worst hitches on that copy: `rchar` counts reads from the page cache, so bursts may be common in most games here and nearly everything may say "No clue from reads". See whether 25 % suits Linux, and show the maintainer before changing it.
-5. The maintainer plays one game with the layer: frames come in, stutters look right, and a menu or cutscene at a lower frame rate adds none.
-6. Write the results here, commit, and ask before pushing.
+**On Bazzite, next steps (nothing below has been done yet):**
+1. `git status` must be clean, then `git fetch` and `git switch release-2.1.0`.
+2. **Back up the database first**, with the installed SessionScope closed: copy `sessionscope.db` and any `-wal` / `-shm` next to it out of its data folder. Migration 19 and the one-time correction (step 5) can't be undone, and the installed 2.0.0 can't open the database afterwards. Run every build below with `SESSIONSCOPE_DATA_DIR=<folder with a copy>`; only debug builds can run beside the installed app.
+3. In ssdev: `./build.sh --test`. No failures and no new warnings. New since 2.0.0:
+   - The 6 shared tests of the 2.0.1 fixes: `a_lasting_drop_is_a_lower_frame_rate_not_stutters`, `freezes_and_uneven_frames_still_count`, `a_copy_of_the_frames_that_reaches_the_screen_is_followed`, `overflowed_events_add_up_across_captures`, `stored_rate_drops_lose_their_false_stutters`, `reads_are_no_hint_when_smooth_play_has_them_too`.
+   - `dxvk::tests` (11 on Linux; `an_experiment_adds_dxvk_and_undo_takes_it_out` and `dxvk_offers_on_copy` are Windows only) and `experiments::tests::dxvk_is_judged_on_the_slowest_frames`. `bundled_files_are_dxvk_of_the_right_kind` passes without checking anything there, as the files aren't bundled.
+4. `./build.sh`, then start the debug app on the copy: it opens (migration 19), games and old sessions are there, and What's new shows 2.1.0. A game's Experiments card offers SMT as before and **no DXVK**, also for a DirectX 9 / 11 game.
+5. The one-time correction, on another fresh copy: `SS_DB=<copy> cargo test --lib rate_drops_on_copy -- --ignored --nocapture` lists every session it changes. Look at a few of those seconds: they should be a steady lower frame rate, not freezes. (Windows: 814 stutters in 19 sessions.)
+6. Worst hitches on the copy: `rchar` counts reads from the page cache, so bursts may be common in most games here and nearly everything may say "No clue from reads". See whether 25 % suits Linux, and show the maintainer before changing it.
+7. The maintainer plays one game with the layer (`SESSIONSCOPE_LAYER=1 %command%`): frames come in, the overlay shows, stutters look right, and a menu or cutscene at a lower frame rate adds none.
+8. `./build.sh --release` without the signing key in reach makes an unsigned AppImage: it builds and starts. The signed one comes with the release steps below.
+9. Write the results here, commit to `release-2.1.0`, and ask before pushing.
+
+**Back on Windows, before the release:** try the DXVK experiment in one DirectX 9 and one DirectX 11 game without ReShade: turn on, play, undo.
 
 **Then, asking the maintainer before each step that leaves the machine:**
-1. Merge the pull request; bring `linux` up to `main` (fast-forward).
+1. Get `release-2.1.0` into `main`: point pull request 1 at it with a new title, or open a new one and close 1 (the maintainer decides). Merge it; bring `linux` up to `main` (fast-forward).
 2. On **Windows first**: `.\build.ps1 -Release` at the merged commit. It writes `release\v2.1.0` with a Windows-only `latest.json` and would overwrite a merged one.
 3. On Bazzite, at the same commit: copy Windows' `release\v2.1.0\latest.json` into `release/v2.1.0/`, then `./build.sh --release` in ssdev. Check that `latest.json` lists `windows-x86_64` and `linux-x86_64` and that both signatures verify.
 4. GitHub release v2.1.0: tag, both installers, their `.sig` files and the merged `latest.json`.
